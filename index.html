@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Finance tracker</title>
+<meta name="description" content="A personal finance tracker. Record what you earn and spend and see where your money goes. Your entries stay on your own device.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#16211c" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1e2b23" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Finances">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="preload" href="fonts/bricolage-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/hanken-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="top-in">
+    <div class="head">
+      <div class="brand">Finance tracker</div>
+      <button class="ghost" id="open-settings" type="button">Settings</button>
+    </div>
+    <div class="monthbar">
+      <button type="button" id="prev-month" aria-label="Previous month">‹</button>
+      <div class="label" id="month-label" aria-live="polite"></div>
+      <button type="button" id="next-month" aria-label="Next month">›</button>
+    </div>
+    <section class="hero" id="hero" aria-label="Month summary"></section>
+  </div>
+</header>
+
+<div class="app">
+  <div class="notice" id="problem" role="alert" hidden></div>
+
+  <main id="view-home"></main>
+
+  <main id="view-entries" hidden>
+    <div class="card">
+      <div class="chips" id="filters">
+        <button type="button" class="chip" data-f="all" aria-pressed="true">All</button>
+        <button type="button" class="chip" data-f="expense" aria-pressed="false">Spent</button>
+        <button type="button" class="chip" data-f="income" aria-pressed="false">Earned</button>
+      </div>
+      <input class="field" id="search" type="search" placeholder="Search category or note" aria-label="Search entries" autocomplete="off">
+      <div class="rows" id="entry-list"></div>
+    </div>
+  </main>
+
+  <main id="view-insights" hidden></main>
+</div>
+
+<div class="fab-wrap"><div><button class="fab" id="add" type="button">+ Add entry</button></div></div>
+<div class="bottom">
+  <nav aria-label="Sections">
+    <button type="button" data-view="home" aria-current="page">Home</button>
+    <button type="button" data-view="entries">Entries</button>
+    <button type="button" data-view="insights">Insights</button>
+  </nav>
+</div>
+
+<!-- Add or edit an entry -->
+<div class="scrim" id="entry-scrim" hidden>
+  <form class="sheet" id="entry-form" role="dialog" aria-modal="true" aria-labelledby="entry-title" novalidate>
+    <div class="sheet-head">
+      <h2 id="entry-title">New entry</h2>
+      <button class="icon-btn" type="button" id="entry-close">Close</button>
+    </div>
+    <div class="seg" role="group" aria-label="Entry type">
+      <button type="button" class="out" id="type-expense" aria-pressed="true">I spent</button>
+      <button type="button" class="in" id="type-income" aria-pressed="false">I earned</button>
+    </div>
+    <label class="amount-wrap" for="f-amount">
+      <span id="cur-symbol">₹</span>
+      <input id="f-amount" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="0" aria-label="Amount">
+    </label>
+    <div class="lbl">Category
+      <div class="chips" id="cat-chips"></div>
+    </div>
+    <div class="two">
+      <label class="lbl" for="f-date">Date
+        <input class="field" id="f-date" type="date">
+      </label>
+      <label class="lbl" for="f-note">Note (optional)
+        <input class="field" id="f-note" type="text" maxlength="120" enterkeyhint="done" autocomplete="off" placeholder="Lunch with team">
+      </label>
+    </div>
+    <div class="err" id="entry-err" role="alert"></div>
+    <div class="actions">
+      <button class="btn danger" type="button" id="entry-delete" hidden>Delete</button>
+      <button class="btn primary" type="submit" id="entry-save">Save entry</button>
+    </div>
+  </form>
+</div>
+
+<!-- Settings and backup -->
+<div class="scrim" id="settings-scrim" hidden>
+  <form class="sheet" id="settings-form" role="dialog" aria-modal="true" aria-labelledby="settings-title" novalidate>
+    <div class="sheet-head">
+      <h2 id="settings-title">Settings</h2>
+      <button class="icon-btn" type="button" id="settings-close">Close</button>
+    </div>
+    <label class="lbl" for="s-currency">Currency
+      <select class="field" id="s-currency"></select>
+    </label>
+    <label class="lbl" for="s-budget">Monthly spending limit (leave empty for none)
+      <input class="field" id="s-budget" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="e.g. 30000">
+    </label>
+    <div class="err" id="settings-err" role="alert"></div>
+    <div class="actions">
+      <button class="btn primary" type="submit" id="settings-save">Save settings</button>
+    </div>
+
+    <div class="backup">
+      <h3>Backup</h3>
+      <p class="hint" id="backup-count"></p>
+      <p class="hint">Your entries are kept only on this device. Save a backup file now and then and keep it in Files or iCloud Drive. The file also opens in Excel and Google Sheets.</p>
+      <div class="actions stack">
+        <button class="btn" type="button" id="backup-save">Save a backup file</button>
+        <button class="btn" type="button" id="backup-restore">Restore from a backup file</button>
+      </div>
+      <input type="file" id="backup-file" class="offscreen" accept=".csv,text/csv,text/comma-separated-values,text/plain" tabindex="-1" aria-hidden="true">
+      <p class="hint" id="backup-result" role="status"></p>
+    </div>
+  </form>
+</div>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
