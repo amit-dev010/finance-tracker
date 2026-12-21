@@ -471,7 +471,7 @@ function autoCard() {
   if (hidden || !S.canSave) return null;
   return h("section", { class: "card install" },
     h("div", { class: "card-head" }, h("h2", null, "Let the app track by itself")),
-    h("p", null, "The app can add money you send and receive by itself, from your bank's SMS and emails."),
+    h("p", null, "The app can add the money you send and receive by itself, from the emails your bank sends you."),
     h("div", { class: "actions" },
       h("button", { type: "button", class: "btn primary", onclick: () => openSettings(true) }, "Set up"),
       h("button", { type: "button", class: "btn", onclick: () => { try { localStorage.setItem(AUTO_HINT_KEY, "hidden"); } catch (e) {} render(); } }, "Hide this")));
@@ -1022,7 +1022,7 @@ async function hubConnect() {
   H.err = "";
   if (!hubSave()) { Object.assign(H, before); err.textContent = SAVE_FAILED; return; }
   $("hub-link").value = "";
-  $("hub-result").textContent = "Connected. New bank alerts will be added by themselves.";
+  $("hub-result").textContent = "Connected. From now on your bank's emails are added by themselves.";
   drawHub();
   if (S.view === "home") renderHome();
 }
@@ -1101,12 +1101,13 @@ function drawGuide() {
       step("In ", b("Content Body"), " choose ", b("text/plain"), " and type exactly ", b("{sms_message}"), " as the text."),
       step("Save the macro. When MacroDroid asks, let it run in the background.")),
   ];
+  const lead = h("p", null, "Only needed if your bank does not email you for every payment. The phone then passes its bank SMS on.");
   const tail = [
     h("p", null, "If your bank uses other words, such as “Sent Rs” or “spent”, add one more for each word. The names of the buttons can differ a little between phone versions."),
     h("p", null, "To test it, ask someone to text you: ", b("Rs 1.00 debited from A/c XX0000 test"), ". Within a minute a ₹1 entry appears here, which you can delete."),
     h("p", null, "One-time passwords and private messages are never kept, even if they are forwarded."),
   ];
-  $("hub-guide").replaceChildren(...(isAndroid ? [...android, ...iphone] : [...iphone, ...android]), ...tail);
+  $("hub-guide").replaceChildren(lead, ...(isAndroid ? [...android, ...iphone] : [...iphone, ...android]), ...tail);
 }
 
 /* ---------- read one bank message ---------- */

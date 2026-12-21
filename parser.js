@@ -73,6 +73,8 @@ function bankFindDate(text) {
   if (m) { const r = valid(+m[2], +m[3], +m[4]); if (r) return r; }
   m = /(^|[^\d])(\d{1,2})[-\/ ]?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[-\/ ,']*(\d{4}|\d{2})(?!\d)/i.exec(text);
   if (m) { const r = valid(+m[4], BANK_MONTHS[m[3].toLowerCase()], +m[2]); if (r) return r; }
+  m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?!\d)/i.exec(text);
+  if (m) { const r = valid(+m[3], BANK_MONTHS[m[1].toLowerCase()], +m[2]); if (r) return r; }
   m = /(^|[^\d])(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4}|\d{2})(?!\d)/.exec(text);
   if (m) { const r = valid(+m[4], +m[3], +m[2]); if (r) return r; } // day first, as Indian banks write it
   return null;
@@ -118,6 +120,13 @@ function parseBankMessage(input, opts) {
     verb = { at: m.index, word };
     break;
   }
+  if (!verb && moved.length && /\bcard\b/i.test(text) && !/\b(refund|refunded|reversal|reversed|cashback|credited)\b/i.test(text)) {
+    // Card emails that never say "spent": "Thank you for using your Credit Card ending 4321 for
+    // Rs 1,299.00 at AMAZON", "Your Credit Card XX1234 has been used for a transaction of
+    // INR 1,299.00", "Transaction Amount: INR 1,299".
+    const use = /\busing\s+(?:your\s+)?[^.]{0,60}?\bcard\b|\bcard\b[^.]{0,50}?\bused\s+for\b|\btransaction\s+amount\b/i.exec(text);
+    if (use) verb = { at: use.index, word: "spent" };
+  }
   if (!verb) return null;
 
   // 3. The amount that moved: the one nearest that word.
@@ -150,7 +159,7 @@ function parseBankMessage(input, opts) {
   const otpAt = text.search(BANK_OTP_WORD);
   if (otpAt >= 0 && (otpAt < verb.at || BANK_OTP_CODE.test(text))) return null;
   // Paying a credit card bill moves money between your own accounts.
-  if (/credit\s*card/i.test(area) && /(payment|amount)[^.]{0,70}\b(received|credited)\b|\b(received|credited)\b[^.]{0,50}credit\s*card/i.test(area)) return null;
+  if (/credit\s*card/i.test(area) && !/\b(refund|refunded|reversal|reversed|cashback)\b/i.test(area) && /(payment|amount)[^.]{0,70}\b(received|credited)\b|\b(received|credited)\b[^.]{0,50}credit\s*card/i.test(area)) return null;
 
   const type = BANK_OUT.indexOf(verb.word) >= 0 ? "expense" : "income";
 
@@ -174,6 +183,11 @@ function parseBankMessage(input, opts) {
     if (!party && wire) party = bankCleanName(wire[1]);
     if (!party && upiPath) party = bankCleanName(upiPath[1]);
     if (!party) party = bankNameAfter(tail, "transfer from|received from|from|sender|remitter|payer|by");
+  }
+
+  if (!party) {
+    const info = /\b(?:info|merchant(?:\s+name)?|remarks|narration)\s*[:\-]\s*([^\n.]{2,44})/i.exec(text.slice(verb.at));
+    if (info) party = bankCleanName(info[1]);
   }
 
   // 6. Reference number, account, how it was paid.

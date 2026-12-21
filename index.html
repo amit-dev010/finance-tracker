@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Expenses</title>
-<meta name="description" content="Expenses: track what you earn and spend each day, by hand or automatically from your bank alerts.">
+<meta name="description" content="Expenses: track what you earn and spend each day, by hand or automatically from your bank's emails.">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#16211c" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e2b23" media="(prefers-color-scheme: dark)">
@@ -166,7 +166,7 @@
       <h3>Automatic tracking</h3>
       <p class="hint" id="hub-status" role="status"></p>
       <div class="stack-12" id="hub-off">
-        <p class="hint">Your bank's SMS and emails are collected in your own Google account, and the app reads them from there. Open your “Expenses collector” Google Sheet, copy the link from its “Start here” tab and paste it here.</p>
+        <p class="hint">Connect once, and the app adds the money you send and receive by itself, from the emails your bank sends you. Open your “Expenses collector” Google Sheet, copy the link from its “Start here” tab and paste it here.</p>
         <label class="lbl" for="hub-link">Link from your Google Sheet
           <input class="field" id="hub-link" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…">
         </label>
@@ -177,14 +177,14 @@
       </div>
       <div class="stack-12" id="hub-on" hidden>
         <p class="hint warn" id="hub-warn" role="alert"></p>
-        <p class="hint">Bank emails are picked up by themselves. Bank SMS reach the app once this phone forwards them: the steps are below.</p>
+        <p class="hint">Your bank's emails are read every 5 minutes and the entries are added by themselves. There is nothing more to do on this phone.</p>
         <div class="actions">
           <button class="btn" type="button" id="hub-check">Check now</button>
           <button class="btn" type="button" id="hub-copy">Copy link</button>
         </div>
         <p class="hint" id="hub-result" role="status"></p>
         <details class="guide">
-          <summary>Forward bank SMS from this phone</summary>
+          <summary>Optional: add bank SMS too</summary>
           <div id="hub-guide"></div>
         </details>
         <div class="actions stack">

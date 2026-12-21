@@ -1,7 +1,7 @@
 {
   "name": "Expenses",
   "short_name": "Expenses",
-  "description": "Track what you earn and spend each day, by hand or automatically from your bank alerts.",
+  "description": "Track what you earn and spend each day, by hand or automatically from your bank's emails.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
