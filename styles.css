@@ -1,4 +1,4 @@
-/* Finance tracker
+/* Expenses
    Layout idea: one phone-width passbook column. A dark band at the top carries the month and
    the balance; everything below it is quiet ruled ledger rows. */
 
@@ -184,6 +184,7 @@ h2, h3 { text-wrap: balance; }
   gap: 16px;
 }
 .stack-16 { display: flex; flex-direction: column; gap: 16px; }
+.stack-12 { display: flex; flex-direction: column; gap: 12px; }
 .notice {
   border: 1px solid var(--out);
   color: var(--out);
@@ -254,6 +255,20 @@ h2, h3 { text-wrap: balance; }
 .tag.out { color: var(--out); }
 .row .what { min-width: 0; display: flex; flex-direction: column; }
 .row .cat { font-weight: 600; overflow-wrap: anywhere; }
+/* Added by the app from a bank alert, not typed in */
+.badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  vertical-align: 1px;
+}
 .row .note { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .row .amt { font-weight: 700; white-space: nowrap; }
 .amt.in { color: var(--in); }
@@ -287,6 +302,7 @@ input[type="date"].field { text-align: left; line-height: 46px; }
 input[type="date"]::-webkit-date-and-time-value { text-align: left; }
 input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; }
 .field:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+textarea.field { height: auto; min-height: 96px; padding: 12px 14px; resize: vertical; line-height: 1.4; font-family: inherit; }
 
 /* Charts */
 .bars { display: flex; flex-direction: column; gap: 12px; }
@@ -518,6 +534,13 @@ input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; }
 .hint:empty { display: none; }
 .backup { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--rule); padding-top: 16px; margin-top: 4px; }
 .backup h3 { font-family: var(--display); font-weight: 700; font-size: 18px; }
+.hint.warn { color: var(--out); font-weight: 600; }
+.guide { border: 1px solid var(--rule); border-radius: 12px; background: var(--card); }
+.guide summary { padding: 14px; font-weight: 700; font-size: 15px; cursor: pointer; }
+.guide > div { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.guide h4 { margin: 6px 0 0; font-size: 14px; font-weight: 700; }
+.guide ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
+.guide b { font-weight: 700; }
 /* Kept in the page (not display: none) so a tap on "Restore" can open the file picker on iPhone. */
 .offscreen { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 

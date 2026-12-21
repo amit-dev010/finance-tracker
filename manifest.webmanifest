@@ -1,7 +1,7 @@
 {
-  "name": "Finance tracker",
-  "short_name": "Finances",
-  "description": "Record what you earn and spend each day and see where your money goes. Your entries stay on your own device.",
+  "name": "Expenses",
+  "short_name": "Expenses",
+  "description": "Track what you earn and spend each day, by hand or automatically from your bank alerts.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
@@ -15,6 +15,11 @@
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
+  "share_target": {
+    "action": "./",
+    "method": "GET",
+    "params": { "title": "title", "text": "text", "url": "url" }
+  },
   "shortcuts": [
     {
       "name": "Add money earned",

@@ -1,4 +1,4 @@
-/* Offline support for Finance tracker.
+/* Offline support for Expenses.
 
    All of the app's files are downloaded together into one cache and served from there, so the
    app opens instantly and works with no connection.
@@ -6,12 +6,13 @@
    IMPORTANT: change VERSION whenever any file of the app changes. That is what makes phones
    download the new files; they switch to them as one set, never a mix of old and new. */
 
-const VERSION = "2";
+const VERSION = "3";
 const CACHE = "finance-tracker-v" + VERSION;
 const SHELL = [
   "./",
   "index.html",
   "styles.css",
+  "parser.js",
   "app.js",
   "manifest.webmanifest",
   "fonts/bricolage-latin.woff2",

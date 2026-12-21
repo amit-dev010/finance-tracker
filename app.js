@@ -1,11 +1,13 @@
 "use strict";
 
-/* Finance tracker. Everything is kept on this device in localStorage; nothing is sent anywhere. */
+/* Expenses. Entries are kept on this device in localStorage. With automatic tracking turned
+   on, the app also reads bank alerts from the owner's own Google account; see "automatic
+   tracking" below. Nothing else is sent or fetched. */
 
 const STORE_KEY = "finance-tracker.v1";
 const HINT_KEY = "finance-tracker.install-hint";
-const EXPENSE_CATS = ["Food", "Groceries", "Rent", "Transport", "Bills", "Shopping", "Health", "Fun", "Education", "Travel", "EMI", "Other"];
-const INCOME_CATS = ["Daily income", "Salary", "Business", "Freelance", "Interest", "Gift", "Refund", "Other"];
+const EXPENSE_CATS = ["Food", "Groceries", "Rent", "Transport", "Bills", "Shopping", "Health", "Fun", "Education", "Travel", "EMI", "Transfer", "Cash", "Other"];
+const INCOME_CATS = ["Daily income", "Salary", "Business", "Freelance", "Interest", "Gift", "Refund", "Received", "Other"];
 const CURRENCIES = ["INR", "USD", "EUR", "GBP", "AED", "SGD", "CAD", "AUD", "JPY"];
 const VIEWS = ["home", "days", "entries", "insights"];
 
@@ -110,18 +112,37 @@ let dayOpen = null;       // the date shown in the day sheet
 let openSheetId = null;   // which sheet is on screen, if any
 let installEvent = null;  // Android / desktop install prompt, when the browser offers one
 
+// What the bank alert behind an automatic entry said. Kept so that the same payment reported
+// twice (an SMS and an email) is added once, even after the entry has been edited.
+function cleanAuto(a) {
+  if (!a || typeof a !== "object") return null;
+  const p = Math.round(Number(a.p));
+  if (!isFinite(p) || p <= 0) return null;
+  return {
+    type: a.type === "income" ? "income" : "expense", p,
+    ref: String(a.ref || "").slice(0, 30),
+    acct: String(a.acct || "").slice(0, 6),
+    at: Number(a.at) || 0,
+    srcs: (Array.isArray(a.srcs) ? a.srcs : []).filter((x) => x === "sms" || x === "email"),
+  };
+}
 function cleanTx(d) {
   if (!d || (d.type !== "income" && d.type !== "expense")) return null;
   const p = Math.round(Number(d.p));
   if (!isFinite(p) || p <= 0) return null;
   if (typeof d.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) return null;
-  return {
+  const tx = {
     id: String(d.id || newId()), type: d.type, p, date: d.date,
     category: String(d.category || "Other").trim().slice(0, 40) || "Other",
     note: String(d.note || "").trim().slice(0, 120),
     createdAt: Number(d.createdAt) || 0,
   };
+  const auto = cleanAuto(d.auto);
+  if (auto) tx.auto = auto;
+  return tx;
 }
+// Added by the app from a bank alert, not typed in.
+function isAuto(t) { return !!t.auto || t.id.startsWith("hub-"); }
 function cleanSettings(d) {
   const last = d && d.last && typeof d.last === "object" ? d.last : {};
   return {
@@ -202,6 +223,211 @@ function lastCat(type) {
   return S.settings.last[type] || (type === "income" ? INCOME_CATS[0] : EXPENSE_CATS[0]);
 }
 
+/* ---------- automatic tracking ----------
+   A small script in the owner's own Google account collects bank alerts: bank emails from
+   Gmail, and bank SMS that a phone forwards to it. The app asks that script "what is new
+   since item N?", reads each alert with parser.js and adds the entries. The link to the
+   script ends in a secret key, so it is kept on this device only and never shown in full. */
+const HUB_STORE = "finance-tracker.hub.v1";
+const AUTO_HINT_KEY = "finance-tracker.auto-hint";
+const HUB_LINK = /^https:\/\/script\.google\.com\/(?:a\/macros\/[a-z0-9.-]+|macros)\/s\/[A-Za-z0-9_-]{20,}\/exec\?key=[A-Za-z0-9_-]{20,}$/i;
+const HUB_LOCAL = /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/[^\s?#]*\?key=[A-Za-z0-9_-]{20,}$/; // for testing on this computer
+const IS_LOCAL = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+const H = { url: "", tag: "", cursor: 0, okAt: 0, mailAt: "", err: "", gone: [] };
+let hubBusy = false;
+let hubTriedAt = 0;
+
+function hubLinkOk(url) { return HUB_LINK.test(url) || (IS_LOCAL && HUB_LOCAL.test(url)); }
+// A short label for one link, so entries from two different collectors can't share an id.
+function hubTag(url) {
+  let x = 5381;
+  for (let i = 0; i < url.length; i++) x = ((x << 5) + x + url.charCodeAt(i)) >>> 0;
+  return x.toString(36);
+}
+function hubLoad() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(HUB_STORE) || "null"); } catch (e) {}
+  const ok = !!d && typeof d.url === "string" && hubLinkOk(d.url);
+  H.url = ok ? d.url : "";
+  H.tag = ok ? hubTag(d.url) : "";
+  H.cursor = ok ? Math.max(0, Math.floor(Number(d.cursor)) || 0) : 0;
+  H.okAt = ok ? Number(d.okAt) || 0 : 0;
+  H.mailAt = ok && typeof d.mailAt === "string" ? d.mailAt.slice(0, 40) : "";
+  H.err = ok && typeof d.err === "string" ? d.err.slice(0, 20) : "";
+  // Automatic entries the owner deleted, so they are not added again.
+  H.gone = (d && Array.isArray(d.gone) ? d.gone : [])
+    .filter((g) => g && typeof g.id === "string")
+    .map((g) => ({ id: g.id.slice(0, 60), auto: cleanAuto(g.auto) }))
+    .slice(-300);
+}
+function hubSave() {
+  try {
+    localStorage.setItem(HUB_STORE, JSON.stringify({ url: H.url, cursor: H.cursor, okAt: H.okAt, mailAt: H.mailAt, err: H.err, gone: H.gone }));
+    return true;
+  } catch (e) { return false; }
+}
+
+// Asks the collector for everything after item number `after`.
+async function hubGet(url, after) {
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 25000) : 0;
+  try {
+    const res = await fetch(url + "&after=" + after, {
+      cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", redirect: "follow",
+      signal: ctl ? ctl.signal : undefined,
+    });
+    let d = null;
+    try { d = JSON.parse(await res.text()); } catch (e) {}
+    if (!d || typeof d !== "object") return { fail: "link" };          // a sign-in or error page came back
+    if (d.ok !== true) return { fail: d.error === "key" ? "key" : "link" };
+    return d;
+  } catch (e) {
+    return { fail: navigator.onLine === false ? "offline" : "reach" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Is this alert the same payment as one already known? `a` is what an earlier alert said.
+function sameAlert(a, r, src, at) {
+  if (a.type !== r.type || a.p !== r.p) return false;
+  if (a.ref && r.ref && a.ref === r.ref) return true;                   // same reference number
+  if (a.srcs.includes(src)) return false;                               // the same channel told us twice: two payments
+  if (a.ref && r.ref && a.ref.length === r.ref.length) return false;    // same kind of number, different payment
+  if (a.acct && r.account && a.acct !== r.account) return false;        // different accounts
+  return Math.abs(at - a.at) <= 20 * 60000;                             // an SMS and an email minutes apart
+}
+
+// Turns a batch of collected alerts into new entries. Saves nothing.
+function hubRead(items, tag, txs, gone) {
+  const byId = new Map(txs.map((t) => [t.id, t]));
+  const have = new Set(byId.keys());
+  for (const g of gone) have.add(g.id);
+  const known = [];
+  for (const t of txs) if (t.auto) known.push(t.auto);
+  for (const g of gone) if (g.auto) known.push(g.auto);
+  const add = [];
+  let touched = false;
+  for (const it of items) {
+    const n = Math.floor(Number(it && it.id));
+    if (!(n > 0) || typeof it.text !== "string") continue;
+    const id = "hub-" + tag + "-" + n;
+    const mine = byId.get(id);
+    if (have.has(id) && !(mine && !mine.auto)) continue;
+    const src = it.src === "email" ? "email" : "sms";
+    const at = Date.parse(it.at) || Date.now();
+    const r = parseBankMessage(it.text, { now: new Date(at) });
+    if (!bankTrust(r, src)) continue;
+    if (mine) {
+      // An entry restored from a backup file: it has lost what its alert said. Put that back,
+      // so the second alert for the same payment is still recognised.
+      mine.auto = cleanAuto({ type: r.type, p: r.p, ref: r.ref, acct: r.account, at, srcs: [src] });
+      if (mine.auto) { known.push(mine.auto); touched = true; }
+      continue;
+    }
+    const twin = known.find((a) => sameAlert(a, r, src, at));
+    if (twin) {
+      if (!twin.srcs.includes(src)) { twin.srcs.push(src); touched = true; }
+      continue;
+    }
+    const tx = cleanTx({
+      id, type: r.type, p: r.p, date: r.date,
+      category: guessBankCategory(r.type, r.area, r.party), note: bankNote(r), createdAt: at,
+      auto: { type: r.type, p: r.p, ref: r.ref, acct: r.account, at, srcs: [src] },
+    });
+    if (!tx) continue;
+    have.add(id); known.push(tx.auto); add.push(tx);
+  }
+  return { add, touched };
+}
+
+// Fetches what is new and adds it. Returns how it went, for the Settings screen.
+async function hubSync() {
+  if (!H.url || hubBusy || !S.canSave) return null;
+  hubBusy = true;
+  hubTriedAt = Date.now();
+  const url = H.url;
+  let fail = "";
+  const added = [];
+  drawHub();
+  try {
+    for (let page = 0; page < 25; page++) {
+      const d = await hubGet(url, H.cursor);
+      if (H.url !== url) { fail = "off"; break; }                       // turned off while waiting
+      if (d.fail) { fail = d.fail; break; }
+      const items = Array.isArray(d.items) ? d.items : [];
+      const got = hubRead(items, H.tag, S.txs, H.gone);
+      if ((got.add.length || got.touched) && !commit([...S.txs, ...got.add])) { fail = "save"; break; }
+      added.push(...got.add);
+      const last = Math.floor(Number(d.last));
+      if (last >= 0) H.cursor = last;
+      H.mailAt = typeof d.checkedAt === "string" ? d.checkedAt.slice(0, 40) : "";
+      H.okAt = Date.now();
+      hubSave();
+      if (!d.more || !items.length) break;
+    }
+  } finally {
+    hubBusy = false;
+  }
+  if (fail === "off") return null;
+  H.err = fail;
+  hubSave();
+  if (added.length) {
+    render();
+    if (!openSheetId) {
+      const t = added[0];
+      toast(added.length === 1
+        ? "Added by itself: " + (t.type === "income" ? "received " : "spent ") + money(t.p)
+        : "Added " + added.length + " entries from your bank alerts");
+    }
+  } else if (S.view === "home") renderHome(); // a warning card may have appeared or gone
+  drawHub();
+  return { added: added.length, fail };
+}
+function hubBroken() { return H.err === "key" || H.err === "link"; }
+
+function ago(t) {
+  const s = Math.max(0, Date.now() - t) / 1000;
+  if (s < 90) return "just now";
+  if (s < 3600) return Math.round(s / 60) + " minutes ago";
+  if (s < 86400) { const n = Math.round(s / 3600); return n === 1 ? "1 hour ago" : n + " hours ago"; }
+  return "on " + new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+const HUB_FAIL = {
+  key: "Your Google account no longer accepts this link. Turn automatic tracking off, then connect again with the link from your Google Sheet.",
+  link: "Your Google account did not answer as expected. Turn automatic tracking off, then connect again with the link from your Google Sheet.",
+  save: SAVE_FAILED,
+};
+
+// The Automatic tracking part of Settings.
+function drawHub() {
+  const on = !!H.url;
+  $("hub-off").hidden = on;
+  $("hub-on").hidden = !on;
+  let status = "Off.";
+  if (on) {
+    const n = S.txs.filter(isAuto).length;
+    status = "On. " + (hubBusy ? "Checking now… " : H.okAt ? "Last checked " + ago(H.okAt) + ". " : "") +
+      (n === 1 ? "1 entry on this phone came from a bank alert." : n + " entries on this phone came from bank alerts.");
+  }
+  $("hub-status").textContent = status;
+  let warn = "";
+  if (on) {
+    if (HUB_FAIL[H.err]) warn = HUB_FAIL[H.err];
+    else if ((H.err === "offline" || H.err === "reach") && Date.now() - H.okAt > 10 * 60000) {
+      warn = H.err === "offline" ? "No internet connection right now. The app will check again by itself."
+        : "Couldn't reach your Google account. The app will try again by itself.";
+    } else {
+      const mail = Date.parse(H.mailAt);
+      if (mail && Date.now() - mail > 3 * 3600000) warn = "Bank emails were last collected " + ago(mail) + ". They are normally collected every 5 minutes.";
+    }
+  }
+  $("hub-warn").textContent = warn;
+  $("hub-check").disabled = hubBusy;
+  $("hub-past").disabled = hubBusy;
+}
+
 /* ---------- install ---------- */
 const isStandalone = (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -232,6 +458,25 @@ function installCard() {
       h("button", { type: "button", class: "btn", onclick: () => { try { localStorage.setItem(HINT_KEY, "hidden"); } catch (e) {} render(); } }, "Hide this")));
 }
 
+function autoCard() {
+  if (H.url) {
+    if (!hubBroken()) return null;
+    return h("section", { class: "card install" },
+      h("div", { class: "card-head" }, h("h2", null, "Automatic tracking has stopped")),
+      h("p", null, "Your Google account is not accepting this phone's link, so new bank alerts are not being added."),
+      h("div", { class: "actions" }, h("button", { type: "button", class: "btn primary", onclick: () => openSettings(true) }, "Open Settings")));
+  }
+  let hidden = false;
+  try { hidden = localStorage.getItem(AUTO_HINT_KEY) === "hidden"; } catch (e) {}
+  if (hidden || !S.canSave) return null;
+  return h("section", { class: "card install" },
+    h("div", { class: "card-head" }, h("h2", null, "Let the app track by itself")),
+    h("p", null, "The app can add money you send and receive by itself, from your bank's SMS and emails."),
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "btn primary", onclick: () => openSettings(true) }, "Set up"),
+      h("button", { type: "button", class: "btn", onclick: () => { try { localStorage.setItem(AUTO_HINT_KEY, "hidden"); } catch (e) {} render(); } }, "Hide this")));
+}
+
 /* ---------- rendering ---------- */
 function stat(label, value, tone) {
   return h("div", { class: "stat" }, h("span", { class: "k" }, label), h("span", { class: "v" + (tone ? " " + tone : "") }, value));
@@ -241,12 +486,12 @@ function txRow(t) {
   const isIn = t.type === "income";
   return h("button", {
     type: "button", class: "row",
-    "aria-label": "Edit " + t.category + " " + money(t.p),
+    "aria-label": "Edit " + t.category + " " + money(t.p) + (isAuto(t) ? ", added automatically" : ""),
     onclick: () => openEntry({ tx: t, fromDay: openSheetId === "day-scrim" ? dayOpen : null }),
   },
     h("span", { class: "tag " + (isIn ? "in" : "out"), "aria-hidden": "true" }, t.category.slice(0, 2)),
     h("span", { class: "what" },
-      h("span", { class: "cat" }, t.category),
+      h("span", { class: "cat" }, t.category, isAuto(t) ? h("span", { class: "badge" }, "Auto") : null),
       t.note ? h("span", { class: "note" }, t.note) : null),
     h("span", { class: "amt " + (isIn ? "in" : "out") }, (isIn ? "+" : "−") + money(t.p)));
 }
@@ -333,7 +578,7 @@ function renderHome() {
   const list = inMonth(S.month).sort(sortTx);
   const { inc, exp } = totals(list);
   renderHero(inc, exp);
-  const kids = [installCard(), todayCard()];
+  const kids = [installCard(), autoCard(), todayCard()];
 
   kids.push(h("section", { class: "card" },
     h("div", { class: "card-head" },
@@ -600,24 +845,33 @@ function setType(type) {
 }
 // o.tx: edit this entry. Otherwise a new entry of o.type on o.date.
 // o.fromDay: the day sheet to return to afterwards.
+// o.fill: { p, category, note } read from a bank message, to check and save.
 function openEntry(o) {
   o = o || {};
   if (!S.canSave) return;
   const t = o.tx || null;
+  const fill = !t && o.fill ? o.fill : null;
   const type = t ? t.type : (o.type === "income" ? "income" : "expense");
-  D = { id: t ? t.id : null, type, category: t ? t.category : lastCat(type), createdAt: t ? t.createdAt : 0, fromDay: o.fromDay || null };
-  $("entry-title").textContent = t ? "Edit entry" : "New entry";
+  D = {
+    id: t ? t.id : null, type, category: t ? t.category : (fill && fill.category) || lastCat(type),
+    createdAt: t ? t.createdAt : 0, fromDay: o.fromDay || null, auto: t && t.auto ? t.auto : null,
+  };
+  $("entry-title").textContent = t ? "Edit entry" : fill ? "Check and save" : "New entry";
   $("cur-symbol").textContent = currencySymbol();
-  $("f-amount").value = t ? String(t.p / 100) : "";
-  $("f-note").value = t ? t.note : "";
+  $("f-amount").value = t ? String(t.p / 100) : fill ? String(fill.p / 100) : "";
+  $("f-note").value = t ? t.note : fill ? fill.note : "";
   $("f-date").value = t ? t.date : (o.date || (S.month === today().slice(0, 7) ? today() : S.month + "-01"));
   $("entry-err").textContent = "";
+  const hint = $("entry-auto");
+  hint.hidden = !(fill || (t && isAuto(t)));
+  hint.textContent = fill ? "Read from the bank message. Check it, then tap Save."
+    : "Added by itself from a bank alert. Change anything that isn't right.";
   const del = $("entry-delete");
   del.hidden = !t; del.textContent = "Delete"; del.dataset.armed = "";
   drawType(); drawCats(); drawDateChips();
   showSheet("entry-scrim");
   // Focus in the same tap, or the phone's keyboard won't open.
-  if (!t) $("f-amount").focus();
+  if (!t && !fill) $("f-amount").focus();
 }
 // Closes the entry sheet. If it was opened from a day, go back to that day.
 function closeEntry(date) {
@@ -648,6 +902,7 @@ $("entry-form").addEventListener("submit", (e) => {
     note: $("f-note").value.trim().slice(0, 120),
     createdAt: D.createdAt || Date.now(),
   };
+  if (D.auto) tx.auto = D.auto;
   const next = editing ? S.txs.map((t) => (t.id === tx.id ? tx : t)) : [...S.txs, tx];
   // Remember the category, so tomorrow's entry is amount, then Save.
   const settings = { ...S.settings, last: { ...S.settings.last, [tx.type]: tx.category } };
@@ -664,7 +919,10 @@ $("entry-delete").addEventListener("click", () => {
   const del = $("entry-delete");
   if (!D || !D.id) return;
   if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = "Tap again to delete"; return; }
+  const gone = S.txs.find((t) => t.id === D.id);
   if (!commit(S.txs.filter((t) => t.id !== D.id))) { $("entry-err").textContent = SAVE_FAILED; return; }
+  // Remember a deleted automatic entry, so its bank alert doesn't bring it back.
+  if (gone && isAuto(gone)) { H.gone = [...H.gone, { id: gone.id, auto: gone.auto || null }].slice(-300); hubSave(); }
   closeEntry();
   render();
   toast("Entry deleted");
@@ -700,17 +958,25 @@ function drawBackupCount() {
   const n = S.txs.length;
   $("backup-count").textContent = n === 1 ? "1 entry on this phone." : n + " entries on this phone.";
 }
-function openSettings() {
+function openSettings(toAuto) {
   const sel = $("s-currency");
   sel.replaceChildren(...CURRENCIES.map((c) => h("option", { value: c }, c)));
   sel.value = S.settings.currency;
   $("s-budget").value = S.settings.budget ? String(S.settings.budget / 100) : "";
   $("settings-err").textContent = "";
   $("backup-result").textContent = "";
+  $("hub-err").textContent = "";
+  $("hub-result").textContent = "";
+  $("paste-err").textContent = "";
+  const off = $("hub-disconnect");
+  off.dataset.armed = ""; off.textContent = "Turn off automatic tracking";
   drawBackupCount();
+  drawHub();
   showSheet("settings-scrim");
+  if (toAuto === true) $("auto-box").scrollIntoView({ block: "start" });
+  else $("settings-form").scrollTop = 0;
 }
-$("open-settings").addEventListener("click", openSettings);
+$("open-settings").addEventListener("click", () => openSettings());
 $("settings-close").addEventListener("click", () => hideSheet());
 $("settings-scrim").addEventListener("click", (e) => { if (e.target === $("settings-scrim")) hideSheet(); });
 
@@ -723,6 +989,142 @@ $("settings-form").addEventListener("submit", (e) => {
   const currency = CURRENCIES.includes($("s-currency").value) ? $("s-currency").value : "INR";
   if (!S.canSave || !commit(null, { ...S.settings, currency, budget })) { err.textContent = SAVE_FAILED; return; }
   hideSheet(); render(); toast("Settings saved");
+});
+
+/* ---------- automatic tracking: the controls in Settings ---------- */
+const HUB_CONNECT_FAIL = {
+  key: "Your Google account did not accept that link. Copy it again from the “Start here” tab of your Google Sheet.",
+  link: "That link did not answer as expected. Copy it again from the “Start here” tab of your Google Sheet.",
+  offline: "There is no internet connection right now. Try again when you are online.",
+  reach: "Couldn't reach that link. Check that you copied the whole link, then try again.",
+};
+async function hubConnect() {
+  const err = $("hub-err");
+  const btn = $("hub-connect");
+  const url = $("hub-link").value.trim();
+  err.textContent = "";
+  if (btn.disabled) return;
+  if (!S.canSave) { err.textContent = SAVE_FAILED; return; }
+  if (!hubLinkOk(url)) {
+    err.textContent = "That is not the link from your Google Sheet. It starts with https://script.google.com/ and ends with a long key. Copy the whole link and paste it again.";
+    return;
+  }
+  btn.disabled = true; btn.textContent = "Connecting…";
+  // Ask for nothing: this only checks the link and learns the number of the newest alert.
+  const d = await hubGet(url, 999999999);
+  btn.disabled = false; btn.textContent = "Connect";
+  if (d.fail) { err.textContent = HUB_CONNECT_FAIL[d.fail] || HUB_CONNECT_FAIL.link; return; }
+  const before = { url: H.url, tag: H.tag, cursor: H.cursor, okAt: H.okAt, mailAt: H.mailAt, err: H.err };
+  H.url = url; H.tag = hubTag(url);
+  H.cursor = Math.max(0, Math.floor(Number(d.seq)) || 0);              // start with what arrives from now on
+  H.okAt = Date.now();
+  H.mailAt = typeof d.checkedAt === "string" ? d.checkedAt.slice(0, 40) : "";
+  H.err = "";
+  if (!hubSave()) { Object.assign(H, before); err.textContent = SAVE_FAILED; return; }
+  $("hub-link").value = "";
+  $("hub-result").textContent = "Connected. New bank alerts will be added by themselves.";
+  drawHub();
+  if (S.view === "home") renderHome();
+}
+$("hub-connect").addEventListener("click", hubConnect);
+// Enter in the link box connects; it must not save and close Settings.
+$("hub-link").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); hubConnect(); } });
+
+function hubReport(res, earlier) {
+  const out = $("hub-result");
+  if (!res) return;
+  if (res.fail && !res.added) { out.textContent = ""; return; }          // the warning above says why
+  if (!res.added) out.textContent = earlier ? "No earlier bank alerts to add." : "Nothing new since the last check.";
+  else out.textContent = (res.added === 1 ? "Added 1 entry" : "Added " + res.added + " entries") + (earlier ? " from earlier bank alerts." : ".");
+}
+$("hub-check").addEventListener("click", async () => {
+  $("hub-result").textContent = "";
+  hubReport(await hubSync(), false);
+});
+$("hub-past").addEventListener("click", async () => {
+  if (hubBusy) return;
+  $("hub-result").textContent = "";
+  H.cursor = 0;                                                         // read everything again; what is already here is skipped
+  hubSave();
+  hubReport(await hubSync(), true);
+});
+async function copyText(text) {
+  try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; } } catch (e) {}
+  const box = h("textarea", { class: "offscreen", readonly: true, "aria-hidden": "true" });
+  box.value = text;
+  document.body.append(box);
+  box.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (e) {}
+  box.remove();
+  return ok;
+}
+$("hub-copy").addEventListener("click", async () => {
+  $("hub-result").textContent = (await copyText(H.url))
+    ? "Link copied. Keep it private: anyone who has it can read your bank alerts."
+    : "Couldn't copy the link here. Copy it from the “Start here” tab of your Google Sheet.";
+});
+$("hub-disconnect").addEventListener("click", () => {
+  const off = $("hub-disconnect");
+  if (!off.dataset.armed) { off.dataset.armed = "1"; off.textContent = "Tap again to turn off"; return; }
+  off.dataset.armed = ""; off.textContent = "Turn off automatic tracking";
+  H.url = ""; H.tag = ""; H.cursor = 0; H.okAt = 0; H.mailAt = ""; H.err = "";
+  hubSave();
+  drawHub();
+  $("hub-err").textContent = "";
+  if (S.view === "home") renderHome();
+});
+
+// How to make a phone pass its bank SMS on. Shown inside Settings, for the phone in hand first.
+function drawGuide() {
+  const step = (...kids) => h("li", null, ...kids);
+  const b = (text) => h("b", null, text);
+  const iphone = [
+    h("h4", null, "On an iPhone"),
+    h("ol", null,
+      step("Tap ", b("Copy link"), " above."),
+      step("Open the ", b("Shortcuts"), " app. Tap ", b("Automation"), ", then ", b("+"), "."),
+      step("Choose ", b("Message"), ". Tap ", b("Message Contains"), " and type ", b("debited"), ". Choose ", b("Run Immediately"), ". Tap ", b("Next"), "."),
+      step("Tap ", b("New Blank Automation"), ". Search for ", b("Get Contents of URL"), " and add it."),
+      step("Paste the link into the URL box. Tap the small arrow beside it. Set ", b("Method"), " to ", b("POST"), " and ", b("Request Body"), " to ", b("JSON"), "."),
+      step("Tap ", b("Add new field"), ", then ", b("Text"), ". Type ", b("text"), " as the key. For the value, pick ", b("Shortcut Input"), " from the row above the keyboard. Tap ", b("Done"), "."),
+      step("Do steps 2 to 6 once more, with ", b("credited"), " in place of debited.")),
+  ];
+  const android = [
+    h("h4", null, "On an Android phone"),
+    h("ol", null,
+      step("Tap ", b("Copy link"), " above."),
+      step("Install the free ", b("MacroDroid"), " app from the Play Store. Open it and tap ", b("Add Macro"), "."),
+      step("Under Triggers tap ", b("+"), ", then ", b("Call/SMS"), ", then ", b("SMS Received"), ". Choose ", b("Any Number"), ", then ", b("Contains"), ", and type ", b("debited"), ". Allow it to read SMS when it asks."),
+      step("Add a second trigger the same way, with ", b("credited"), "."),
+      step("Under Actions tap ", b("+"), ", then ", b("Web Interactions"), ", then ", b("HTTP Request"), ". Set the method to ", b("POST"), " and paste the link as the URL."),
+      step("In ", b("Content Body"), " choose ", b("text/plain"), " and type exactly ", b("{sms_message}"), " as the text."),
+      step("Save the macro. When MacroDroid asks, let it run in the background.")),
+  ];
+  const tail = [
+    h("p", null, "If your bank uses other words, such as “Sent Rs” or “spent”, add one more for each word. The names of the buttons can differ a little between phone versions."),
+    h("p", null, "To test it, ask someone to text you: ", b("Rs 1.00 debited from A/c XX0000 test"), ". Within a minute a ₹1 entry appears here, which you can delete."),
+    h("p", null, "One-time passwords and private messages are never kept, even if they are forwarded."),
+  ];
+  $("hub-guide").replaceChildren(...(isAndroid ? [...android, ...iphone] : [...iphone, ...android]), ...tail);
+}
+
+/* ---------- read one bank message ---------- */
+// Opens the entry sheet filled in from a bank message. False when no finished payment is in it.
+function entryFromMessage(text) {
+  const r = parseBankMessage(text);
+  if (!r) return false;
+  openEntry({ type: r.type, date: r.date, fill: { p: r.p, category: guessBankCategory(r.type, r.area, r.party), note: bankNote(r) } });
+  return true;
+}
+$("paste-read").addEventListener("click", () => {
+  const err = $("paste-err");
+  const text = $("paste-text").value.trim();
+  err.textContent = "";
+  if (!text) { err.textContent = "Paste a bank message first."; return; }
+  if (!S.canSave) { err.textContent = SAVE_FAILED; return; }
+  if (!entryFromMessage(text)) { err.textContent = "No finished payment was found in that message. Add it by hand with “+ Earned” or “+ Spent”."; return; }
+  $("paste-text").value = "";
 });
 
 /* ---------- backup and restore (CSV) ---------- */
@@ -805,7 +1207,7 @@ function importCsv(text) {
 $("backup-save").addEventListener("click", async () => {
   const out = $("backup-result");
   if (!S.txs.length) { out.textContent = "There are no entries to back up yet."; return; }
-  const name = "finance-tracker-backup-" + today() + ".csv";
+  const name = "expenses-backup-" + today() + ".csv";
   const file = new File([toCsv()], name, { type: "text/csv" });
   // On a phone this opens the share sheet, where "Save to Files" keeps the backup.
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -852,7 +1254,10 @@ $("filters").addEventListener("click", (e) => {
 $("search").addEventListener("input", (e) => { S.q = e.target.value; renderEntries(); });
 addEventListener("keydown", (e) => { if (e.key === "Escape" && openSheetId) { if (openSheetId === "entry-scrim") closeEntry(); else hideSheet(); } });
 // Another tab or window of the app changed the data.
-addEventListener("storage", (e) => { if (e.key === STORE_KEY) { load(); render(); } });
+addEventListener("storage", (e) => {
+  if (e.key === STORE_KEY) { load(); render(); }
+  if (e.key === HUB_STORE) { hubLoad(); drawHub(); if (S.view === "home") renderHome(); }
+});
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvent = e; if (S.view === "home") render(); });
 // The app was left open overnight: "today" has moved on.
 let shownDay = today();
@@ -866,9 +1271,15 @@ document.addEventListener("visibilitychange", () => {
 
 /* ---------- start ---------- */
 load();
+hubLoad();
+drawGuide();
+drawHub();
 S.view = hashView();
 // A long press on the app icon (Android) offers "Add money earned" and "Add money spent".
-const startAdd = new URLSearchParams(location.search).get("add");
+const startParams = new URLSearchParams(location.search);
+const startAdd = startParams.get("add");
+// On Android a bank SMS can be shared straight to the app from the Messages app.
+const startShared = [startParams.get("title"), startParams.get("text")].filter(Boolean).join(" ").trim();
 try {
   history.replaceState({ v: S.view, deep: !!(history.state && history.state.deep) }, "",
     location.pathname + (S.view === "home" ? "" : "#" + S.view));
@@ -876,6 +1287,15 @@ try {
 render();
 if (S.view === "days") showToday();
 if (startAdd === "income" || startAdd === "expense") openEntry({ type: startAdd });
+else if (startShared && S.canSave && !entryFromMessage(startShared)) toast("No finished payment was found in that message");
+
+// Automatic tracking: check when the app opens, when it comes back to the front, when the
+// connection returns, and about once a minute while it is on screen.
+function hubTick(minGap) { if (H.url && !document.hidden && Date.now() - hubTriedAt >= minGap) hubSync(); }
+hubTick(0);
+setInterval(() => hubTick(60000), 15000);
+document.addEventListener("visibilitychange", () => hubTick(10000));
+addEventListener("online", () => hubTick(5000));
 
 // Ask the browser not to clear this app's data when the device runs low on space.
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}

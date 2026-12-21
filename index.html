@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Finance tracker</title>
-<meta name="description" content="A personal finance tracker. Record what you earn and spend each day and see where your money goes. Your entries stay on your own device.">
+<title>Expenses</title>
+<meta name="description" content="Expenses: track what you earn and spend each day, by hand or automatically from your bank alerts.">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#16211c" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e2b23" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Finances">
+<meta name="apple-mobile-web-app-title" content="Expenses">
 <meta name="format-detection" content="telephone=no">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
@@ -25,7 +25,7 @@
 <header class="top">
   <div class="top-in">
     <div class="head">
-      <div class="brand">Finance tracker</div>
+      <div class="brand">Expenses</div>
       <button class="ghost" id="open-settings" type="button">Settings</button>
     </div>
     <div class="monthbar">
@@ -95,6 +95,7 @@
       <h2 id="entry-title">New entry</h2>
       <button class="icon-btn" type="button" id="entry-close">Close</button>
     </div>
+    <p class="hint" id="entry-auto" hidden></p>
     <div class="seg" role="group" aria-label="Entry type">
       <button type="button" class="in" id="type-income" aria-pressed="false">I earned</button>
       <button type="button" class="out" id="type-expense" aria-pressed="true">I spent</button>
@@ -161,10 +162,53 @@
       <button class="btn primary" type="submit" id="settings-save">Save settings</button>
     </div>
 
+    <div class="backup" id="auto-box">
+      <h3>Automatic tracking</h3>
+      <p class="hint" id="hub-status" role="status"></p>
+      <div class="stack-12" id="hub-off">
+        <p class="hint">Your bank's SMS and emails are collected in your own Google account, and the app reads them from there. Open your “Expenses collector” Google Sheet, copy the link from its “Start here” tab and paste it here.</p>
+        <label class="lbl" for="hub-link">Link from your Google Sheet
+          <input class="field" id="hub-link" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…">
+        </label>
+        <div class="err" id="hub-err" role="alert"></div>
+        <div class="actions stack">
+          <button class="btn primary" type="button" id="hub-connect">Connect</button>
+        </div>
+      </div>
+      <div class="stack-12" id="hub-on" hidden>
+        <p class="hint warn" id="hub-warn" role="alert"></p>
+        <p class="hint">Bank emails are picked up by themselves. Bank SMS reach the app once this phone forwards them: the steps are below.</p>
+        <div class="actions">
+          <button class="btn" type="button" id="hub-check">Check now</button>
+          <button class="btn" type="button" id="hub-copy">Copy link</button>
+        </div>
+        <p class="hint" id="hub-result" role="status"></p>
+        <details class="guide">
+          <summary>Forward bank SMS from this phone</summary>
+          <div id="hub-guide"></div>
+        </details>
+        <div class="actions stack">
+          <button class="btn" type="button" id="hub-past">Add earlier bank alerts too</button>
+          <button class="btn danger" type="button" id="hub-disconnect">Turn off automatic tracking</button>
+        </div>
+        <p class="hint">“Add earlier bank alerts” brings in what was collected before you connected, about the last 5 weeks. Skip it if you already typed those entries in yourself.</p>
+      </div>
+    </div>
+
+    <div class="backup">
+      <h3>Read one bank message</h3>
+      <p class="hint">Paste a bank SMS or email and the app fills in the entry for you.</p>
+      <textarea class="field" id="paste-text" rows="3" placeholder="Paste the bank message here" aria-label="Bank message"></textarea>
+      <div class="err" id="paste-err" role="alert"></div>
+      <div class="actions stack">
+        <button class="btn" type="button" id="paste-read">Read message</button>
+      </div>
+    </div>
+
     <div class="backup">
       <h3>Backup</h3>
       <p class="hint" id="backup-count"></p>
-      <p class="hint">Your entries are kept only on this phone. Save a backup file now and then. To move your entries to another phone, save a backup here and restore it there. The file also opens in Excel and Google Sheets.</p>
+      <p class="hint">Entries you type in are kept only on this phone. Save a backup file now and then. To move your entries to another phone, save a backup here and restore it there. The file also opens in Excel and Google Sheets.</p>
       <div class="actions stack">
         <button class="btn" type="button" id="backup-save">Save a backup file</button>
         <button class="btn" type="button" id="backup-restore">Restore from a backup file</button>
@@ -177,6 +221,7 @@
 
 <div class="toast" id="toast" role="status" hidden></div>
 
+<script src="parser.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
