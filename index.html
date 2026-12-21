@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Finance tracker</title>
-<meta name="description" content="A personal finance tracker. Record what you earn and spend and see where your money goes. Your entries stay on your own device.">
+<meta name="description" content="A personal finance tracker. Record what you earn and spend each day and see where your money goes. Your entries stay on your own device.">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#16211c" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e2b23" media="(prefers-color-scheme: dark)">
@@ -42,12 +42,14 @@
 
   <main id="view-home"></main>
 
+  <main id="view-days" hidden></main>
+
   <main id="view-entries" hidden>
     <div class="card">
       <div class="chips" id="filters">
         <button type="button" class="chip" data-f="all" aria-pressed="true">All</button>
-        <button type="button" class="chip" data-f="expense" aria-pressed="false">Spent</button>
         <button type="button" class="chip" data-f="income" aria-pressed="false">Earned</button>
+        <button type="button" class="chip" data-f="expense" aria-pressed="false">Spent</button>
       </div>
       <input class="field" id="search" type="search" placeholder="Search category or note" aria-label="Search entries" autocomplete="off">
       <div class="rows" id="entry-list"></div>
@@ -57,12 +59,32 @@
   <main id="view-insights" hidden></main>
 </div>
 
-<div class="fab-wrap"><div><button class="fab" id="add" type="button">+ Add entry</button></div></div>
+<!-- The two things you do every day -->
+<div class="quick">
+  <div>
+    <button class="qbtn earn" id="add-income" type="button">+ Earned</button>
+    <button class="qbtn spend" id="add-expense" type="button">+ Spent</button>
+  </div>
+</div>
+
 <div class="bottom">
   <nav aria-label="Sections">
-    <button type="button" data-view="home" aria-current="page">Home</button>
-    <button type="button" data-view="entries">Entries</button>
-    <button type="button" data-view="insights">Insights</button>
+    <button type="button" data-view="home" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5V20a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg>
+      <span>Home</span>
+    </button>
+    <button type="button" data-view="days">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>
+      <span>Days</span>
+    </button>
+    <button type="button" data-view="entries">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg>
+      <span>Entries</span>
+    </button>
+    <button type="button" data-view="insights">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-8M12 20V5M19 20v-5"/></svg>
+      <span>Insights</span>
+    </button>
   </nav>
 </div>
 
@@ -74,30 +96,51 @@
       <button class="icon-btn" type="button" id="entry-close">Close</button>
     </div>
     <div class="seg" role="group" aria-label="Entry type">
-      <button type="button" class="out" id="type-expense" aria-pressed="true">I spent</button>
       <button type="button" class="in" id="type-income" aria-pressed="false">I earned</button>
+      <button type="button" class="out" id="type-expense" aria-pressed="true">I spent</button>
     </div>
     <label class="amount-wrap" for="f-amount">
       <span id="cur-symbol">₹</span>
       <input id="f-amount" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="0" aria-label="Amount">
     </label>
+    <div class="lbl">Day
+      <div class="date-row">
+        <div class="chips" id="date-chips"></div>
+        <input class="field" id="f-date" type="date" aria-label="Date">
+      </div>
+    </div>
     <div class="lbl">Category
       <div class="chips" id="cat-chips"></div>
     </div>
-    <div class="two">
-      <label class="lbl" for="f-date">Date
-        <input class="field" id="f-date" type="date">
-      </label>
-      <label class="lbl" for="f-note">Note (optional)
-        <input class="field" id="f-note" type="text" maxlength="120" enterkeyhint="done" autocomplete="off" placeholder="Lunch with team">
-      </label>
-    </div>
+    <label class="lbl" for="f-note">Note (optional)
+      <input class="field" id="f-note" type="text" maxlength="120" enterkeyhint="done" autocomplete="off" placeholder="What was it for?">
+    </label>
     <div class="err" id="entry-err" role="alert"></div>
     <div class="actions">
       <button class="btn danger" type="button" id="entry-delete" hidden>Delete</button>
-      <button class="btn primary" type="submit" id="entry-save">Save entry</button>
+      <button class="btn primary" type="submit" id="entry-save">Save</button>
     </div>
   </form>
+</div>
+
+<!-- One day -->
+<div class="scrim" id="day-scrim" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="day-title">
+    <div class="sheet-head">
+      <h2 id="day-title"></h2>
+      <button class="icon-btn" type="button" id="day-close">Close</button>
+    </div>
+    <div class="day-nav">
+      <button class="icon-btn" type="button" id="day-prev">‹ Day before</button>
+      <button class="icon-btn" type="button" id="day-next">Day after ›</button>
+    </div>
+    <div class="stats" id="day-totals"></div>
+    <div class="rows" id="day-list"></div>
+    <div class="actions">
+      <button class="btn earn" type="button" id="day-add-income">+ Earned</button>
+      <button class="btn spend" type="button" id="day-add-expense">+ Spent</button>
+    </div>
+  </div>
 </div>
 
 <!-- Settings and backup -->
@@ -121,7 +164,7 @@
     <div class="backup">
       <h3>Backup</h3>
       <p class="hint" id="backup-count"></p>
-      <p class="hint">Your entries are kept only on this device. Save a backup file now and then and keep it in Files or iCloud Drive. The file also opens in Excel and Google Sheets.</p>
+      <p class="hint">Your entries are kept only on this phone. Save a backup file now and then. To move your entries to another phone, save a backup here and restore it there. The file also opens in Excel and Google Sheets.</p>
       <div class="actions stack">
         <button class="btn" type="button" id="backup-save">Save a backup file</button>
         <button class="btn" type="button" id="backup-restore">Restore from a backup file</button>

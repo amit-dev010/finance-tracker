@@ -1,8 +1,13 @@
 /* Offline support for Finance tracker.
-   The app's own files are kept in a cache. Each request is answered from the cache at once
-   and refreshed from the network in the background, so an update shows on the next launch. */
 
-const CACHE = "finance-tracker-shell-v1";
+   All of the app's files are downloaded together into one cache and served from there, so the
+   app opens instantly and works with no connection.
+
+   IMPORTANT: change VERSION whenever any file of the app changes. That is what makes phones
+   download the new files; they switch to them as one set, never a mix of old and new. */
+
+const VERSION = "2";
+const CACHE = "finance-tracker-v" + VERSION;
 const SHELL = [
   "./",
   "index.html",
@@ -19,48 +24,39 @@ const SHELL = [
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    // "reload" skips the browser's own cache, so these are the files that are online right now.
+    await cache.addAll(SHELL.map((url) => new Request(url, { cache: "reload" })));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
+  if (new URL(req.url).origin !== self.location.origin) return;
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const cached = await cache.match(req, { ignoreSearch: true });
-    const address = url.origin + url.pathname;
-    const refresh = fetch(address, { cache: "no-cache" })
-      .then((res) => {
-        if (res && res.ok && !res.redirected) cache.put(address, res.clone());
-        return res;
-      })
-      .catch(() => null);
-
-    if (cached) {
-      event.waitUntil(refresh);
-      return cached;
+    const hit = await cache.match(req, { ignoreSearch: true });
+    if (hit) return hit;
+    try {
+      return await fetch(req);
+    } catch (e) {
+      if (req.mode === "navigate") {
+        const shell = await cache.match("./");
+        if (shell) return shell;
+      }
+      return Response.error();
     }
-    const fresh = await refresh;
-    if (fresh) return fresh;
-    if (req.mode === "navigate") {
-      const shell = await cache.match("index.html");
-      if (shell) return shell;
-    }
-    return Response.error();
   })());
 });

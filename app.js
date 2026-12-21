@@ -5,9 +5,9 @@
 const STORE_KEY = "finance-tracker.v1";
 const HINT_KEY = "finance-tracker.install-hint";
 const EXPENSE_CATS = ["Food", "Groceries", "Rent", "Transport", "Bills", "Shopping", "Health", "Fun", "Education", "Travel", "EMI", "Other"];
-const INCOME_CATS = ["Salary", "Freelance", "Business", "Interest", "Gift", "Refund", "Other"];
+const INCOME_CATS = ["Daily income", "Salary", "Business", "Freelance", "Interest", "Gift", "Refund", "Other"];
 const CURRENCIES = ["INR", "USD", "EUR", "GBP", "AED", "SGD", "CAD", "AUD", "JPY"];
-const VIEWS = ["home", "entries", "insights"];
+const VIEWS = ["home", "days", "entries", "insights"];
 
 const $ = (id) => document.getElementById(id);
 
@@ -33,21 +33,31 @@ function h(tag, attrs, ...kids) {
 const pad = (n) => String(n).padStart(2, "0");
 function isoDate(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
 function today() { return isoDate(new Date()); }
+function yesterday() { const d = new Date(); d.setDate(d.getDate() - 1); return isoDate(d); }
+function toDate(date) { const [y, m, d] = date.split("-").map(Number); return new Date(y, m - 1, d); }
+function shiftDay(date, by) { const d = toDate(date); d.setDate(d.getDate() + by); return isoDate(d); }
 function shiftMonth(m, by) {
   const [y, mo] = m.split("-").map(Number);
   const d = new Date(y, mo - 1 + by, 1);
   return d.getFullYear() + "-" + pad(d.getMonth() + 1);
 }
+function daysIn(m) { const [y, mo] = m.split("-").map(Number); return new Date(y, mo, 0).getDate(); }
+// How many days of this month have happened so far.
+function daysElapsed(m) {
+  const cur = today().slice(0, 7);
+  return m === cur ? new Date().getDate() : m < cur ? daysIn(m) : 0;
+}
 function monthName(m, short) {
   const [y, mo] = m.split("-").map(Number);
   return new Date(y, mo - 1, 1).toLocaleDateString(undefined, short ? { month: "short" } : { month: "long", year: "numeric" });
 }
+function shortDate(date) { return toDate(date).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }); }
+function longDate(date) { return toDate(date).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }); }
+function weekday(date) { return toDate(date).toLocaleDateString(undefined, { weekday: "short" }); }
 function dayLabel(date) {
   if (date === today()) return "Today";
-  const y = new Date(); y.setDate(y.getDate() - 1);
-  if (date === isoDate(y)) return "Yesterday";
-  const [yy, mm, dd] = date.split("-").map(Number);
-  return new Date(yy, mm - 1, dd).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  if (date === yesterday()) return "Yesterday";
+  return shortDate(date);
 }
 // Amounts are whole paise/cents everywhere, so sums never pick up rounding errors.
 function money(p, opts) {
@@ -65,6 +75,7 @@ function money(p, opts) {
   if (p < 0) return "−" + out;
   return (opts && opts.plus && p > 0 ? "+" : "") + out;
 }
+function wholeUnits(p) { return Math.round(p / 100) * 100; }
 function currencySymbol() {
   try {
     const parts = new Intl.NumberFormat(S.settings.currency === "INR" ? "en-IN" : undefined, { style: "currency", currency: S.settings.currency }).formatToParts(0);
@@ -85,15 +96,18 @@ function newId() {
 /* ---------- state and storage ---------- */
 const S = {
   txs: [],
-  settings: { currency: "INR", budget: 0 },
+  settings: { currency: "INR", budget: 0, last: { income: "", expense: "" } },
   canSave: true,
   problem: "",
   month: today().slice(0, 7),
   view: "home",
   filter: "all",
   q: "",
+  dayMetric: "income", // what the Days chart shows
 };
 let D = null;             // the entry being added or edited
+let dayOpen = null;       // the date shown in the day sheet
+let openSheetId = null;   // which sheet is on screen, if any
 let installEvent = null;  // Android / desktop install prompt, when the browser offers one
 
 function cleanTx(d) {
@@ -109,9 +123,14 @@ function cleanTx(d) {
   };
 }
 function cleanSettings(d) {
+  const last = d && d.last && typeof d.last === "object" ? d.last : {};
   return {
     currency: d && CURRENCIES.includes(d.currency) ? d.currency : "INR",
     budget: Math.max(0, Math.round(Number(d && d.budget)) || 0),
+    last: {
+      income: typeof last.income === "string" ? last.income.slice(0, 40) : "",
+      expense: typeof last.expense === "string" ? last.expense.slice(0, 40) : "",
+    },
   };
 }
 function load() {
@@ -155,6 +174,7 @@ const SAVE_FAILED = "Couldn't save. The storage for this app is full or blocked.
 
 function sortTx(a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt; }
 function inMonth(m) { return S.txs.filter((t) => t.date.slice(0, 7) === m); }
+function onDay(date) { return S.txs.filter((t) => t.date === date).sort(sortTx); }
 function totals(list) {
   let inc = 0, exp = 0;
   for (const t of list) { if (t.type === "income") inc += t.p; else exp += t.p; }
@@ -165,10 +185,27 @@ function byCategory(list) {
   for (const t of list) if (t.type === "expense") map.set(t.category, (map.get(t.category) || 0) + t.p);
   return [...map.entries()].sort((a, b) => b[1] - a[1]);
 }
+// Earned and spent for every day of a month. days[1] is the 1st; days[0] is unused.
+function dayTotals(m) {
+  const n = daysIn(m);
+  const days = [];
+  for (let d = 0; d <= n; d++) days.push({ inc: 0, exp: 0 });
+  for (const t of S.txs) {
+    if (t.date.slice(0, 7) !== m) continue;
+    const day = days[Number(t.date.slice(8, 10))];
+    if (!day) continue;
+    if (t.type === "income") day.inc += t.p; else day.exp += t.p;
+  }
+  return { n, days };
+}
+function lastCat(type) {
+  return S.settings.last[type] || (type === "income" ? INCOME_CATS[0] : EXPENSE_CATS[0]);
+}
 
 /* ---------- install ---------- */
 const isStandalone = (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/.test(navigator.userAgent);
 function hintHidden() { try { return localStorage.getItem(HINT_KEY) === "hidden"; } catch (e) { return false; } }
 
 function installCard() {
@@ -183,6 +220,8 @@ function installCard() {
       try { ev.prompt(); await ev.userChoice; } catch (e) {}
       render();
     } }, "Install");
+  } else if (isAndroid) {
+    text = "In Chrome, tap the ⋮ menu, then “Add to Home screen” or “Install app”. You get an app icon, a full screen and offline use.";
   } else {
     text = "Use your browser's “Install” or “Add to Home Screen” option to get an app icon, a full screen and offline use.";
   }
@@ -194,9 +233,17 @@ function installCard() {
 }
 
 /* ---------- rendering ---------- */
+function stat(label, value, tone) {
+  return h("div", { class: "stat" }, h("span", { class: "k" }, label), h("span", { class: "v" + (tone ? " " + tone : "") }, value));
+}
+
 function txRow(t) {
   const isIn = t.type === "income";
-  return h("button", { type: "button", class: "row", onclick: () => openEntry(t), "aria-label": "Edit " + t.category + " " + money(t.p) },
+  return h("button", {
+    type: "button", class: "row",
+    "aria-label": "Edit " + t.category + " " + money(t.p),
+    onclick: () => openEntry({ tx: t, fromDay: openSheetId === "day-scrim" ? dayOpen : null }),
+  },
     h("span", { class: "tag " + (isIn ? "in" : "out"), "aria-hidden": "true" }, t.category.slice(0, 2)),
     h("span", { class: "what" },
       h("span", { class: "cat" }, t.category),
@@ -210,6 +257,42 @@ function catBars(cats, exp) {
     h("div", { class: "bar-row" },
       h("div", { class: "top-line" }, h("b", null, name), h("span", null, money(p) + " · " + Math.round((p / exp) * 100) + "%")),
       h("div", { class: "track" }, h("i", { style: "width:" + ((p / max) * 100).toFixed(1) + "%" })))));
+}
+
+// One bar per day of the month. Tap a bar to open that day.
+function dayChart(m, metric) {
+  const { n, days } = dayTotals(m);
+  const key = metric === "expense" ? "exp" : "inc";
+  const verb = metric === "expense" ? "spent" : "earned";
+  const max = Math.max(0, ...days.map((d) => d[key]));
+  // One very large day (a salary, the rent) would flatten every other bar. Then the chart is
+  // scaled to the second largest day, and the large one is drawn cut off and named below.
+  const sorted = days.map((d) => d[key]).filter((v) => v > 0).sort((a, b) => b - a);
+  const cut = sorted.length >= 3 && sorted[0] > sorted[1] * 3;
+  const scale = cut ? sorted[1] * 1.25 : max;
+  const t = today();
+  const bars = [], axis = [];
+  let cutDay = 0;
+  for (let d = 1; d <= n; d++) {
+    const date = m + "-" + pad(d);
+    const v = days[d][key];
+    const isCut = cut && v === max;
+    if (isCut) cutDay = d;
+    bars.push(h("button", {
+      type: "button", class: date === t ? "today" : null,
+      "aria-label": shortDate(date) + ": " + verb + " " + money(v),
+      onclick: () => openDay(date),
+    }, v ? h("i", { class: isCut ? "cut" : null, style: "height:" + (isCut ? 100 : Math.max(3, (v / scale) * 100)).toFixed(1) + "%" }) : null));
+    axis.push(h("span", null, d === 1 || d % 5 === 0 ? String(d) : ""));
+  }
+  let note;
+  if (!max) note = "Nothing " + verb + " in " + monthName(m) + " yet.";
+  else if (cut) note = "The bar for " + cutDay + " " + monthName(m, true) + " is cut short: " + money(max) + ". Next tallest: " + money(sorted[1]) + ". Tap a bar to open that day.";
+  else note = "Tallest bar: " + money(max) + ". Tap a bar to open that day.";
+  return h("div", { class: "daychart-wrap" },
+    h("div", { class: "daychart" + (metric === "expense" ? " spent" : "") }, bars),
+    h("div", { class: "dayaxis", "aria-hidden": "true" }, axis),
+    h("p", { class: "hint" }, note));
 }
 
 function renderHero(inc, exp) {
@@ -234,17 +317,35 @@ function renderHero(inc, exp) {
     h("div", { class: "foot" }, foot));
 }
 
+function todayCard() {
+  const t = today();
+  if (S.month !== t.slice(0, 7)) return null;
+  const { inc, exp } = totals(onDay(t));
+  return h("section", { class: "card" },
+    h("div", { class: "card-head" },
+      h("h2", null, "Today, " + shortDate(t)),
+      h("button", { type: "button", class: "link", onclick: () => openDay(t) }, "Open today")),
+    h("div", { class: "stats" }, stat("Earned today", money(inc), "in"), stat("Spent today", money(exp), "out")),
+    inc || exp ? null : h("p", { class: "empty" }, "Nothing recorded today yet. Tap “+ Earned” when money comes in and “+ Spent” when you pay for something."));
+}
+
 function renderHome() {
   const list = inMonth(S.month).sort(sortTx);
   const { inc, exp } = totals(list);
   renderHero(inc, exp);
-  const kids = [installCard()];
+  const kids = [installCard(), todayCard()];
+
+  kids.push(h("section", { class: "card" },
+    h("div", { class: "card-head" },
+      h("h2", null, "Income day by day"),
+      h("button", { type: "button", class: "link", onclick: () => go("days") }, "All " + daysIn(S.month) + " days")),
+    dayChart(S.month, "income")));
 
   const recent = h("section", { class: "card" },
     h("div", { class: "card-head" },
       h("h2", null, "Latest entries"),
       list.length > 5 ? h("button", { type: "button", class: "link", onclick: () => go("entries") }, "See all " + list.length) : null));
-  if (!list.length) recent.append(h("p", { class: "empty" }, S.txs.length ? "No entries in " + monthName(S.month) + "." : "Nothing recorded yet. Tap “+ Add entry” to log what you earned or spent."));
+  if (!list.length) recent.append(h("p", { class: "empty" }, "No entries in " + monthName(S.month) + "."));
   else recent.append(h("div", { class: "rows" }, list.slice(0, 5).map(txRow)));
   kids.push(recent);
 
@@ -257,6 +358,57 @@ function renderHome() {
       catBars(cats.slice(0, 4), exp)));
   }
   $("view-home").replaceChildren(h("div", { class: "stack-16" }, kids));
+}
+
+// Every day of the month, one row each, with what was earned and spent that day.
+function renderDays() {
+  const m = S.month, metric = S.dayMetric;
+  const { n, days } = dayTotals(m);
+  const key = metric === "expense" ? "exp" : "inc";
+  const earned = metric !== "expense";
+  const elapsed = daysElapsed(m);
+  let total = 0, best = 0, withAny = 0;
+  for (let d = 1; d <= n; d++) {
+    total += days[d][key];
+    if (days[d][key] > 0) withAny++;
+    if (days[d][key] > days[best][key]) best = d;
+  }
+  const chip = (label, value) => h("button", {
+    type: "button", class: "chip", "aria-pressed": String(metric === value),
+    onclick: () => { S.dayMetric = value; renderDays(); },
+  }, label);
+
+  const summary = h("section", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", null, "Day by day")),
+    h("div", { class: "chips" }, chip("Earned", "income"), chip("Spent", "expense")),
+    h("div", { class: "stats" },
+      stat(earned ? "Earned this month" : "Spent this month", money(total), earned ? "in" : "out"),
+      stat("Average per day", elapsed ? money(wholeUnits(total / elapsed)) : "No days yet"),
+      stat((earned ? "Best day" : "Highest day") + (best ? ", " + best + " " + monthName(m, true) : ""), best ? money(days[best][key]) : "None yet"),
+      stat(earned ? "Days with income" : "Days with spending", withAny + " of " + (elapsed || n))),
+    dayChart(m, metric));
+
+  const t = today();
+  const rows = [h("div", { class: "dayhead" }, h("span", null, "Day"), h("span", null, "Earned"), h("span", null, "Spent"), h("span"))];
+  for (let d = 1; d <= n; d++) {
+    const date = m + "-" + pad(d);
+    const { inc, exp } = days[d];
+    const cls = "dayrow" + (date === t ? " today" : "") + (date > t ? " future" : "");
+    rows.push(h("button", {
+      type: "button", class: cls, "data-date": date,
+      "aria-label": longDate(date) + ": earned " + money(inc) + ", spent " + money(exp),
+      onclick: () => openDay(date),
+    },
+      h("span", { class: "d" }, h("span", { class: "n" }, d), h("span", { class: "w" }, date === t ? "Today" : weekday(date))),
+      h("span", { class: "e" + (inc ? "" : " none") }, inc ? "+" + money(inc) : "–"),
+      h("span", { class: "s" + (exp ? "" : " none") }, exp ? "−" + money(exp) : "–"),
+      h("span", { class: "go", "aria-hidden": "true" }, "›")));
+  }
+  const list = h("section", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", null, "All " + n + " days"), h("span", { class: "hint" }, "Tap a day to add or change")),
+    h("div", { class: "rows" }, rows));
+
+  $("view-days").replaceChildren(h("div", { class: "stack-16" }, summary, list));
 }
 
 function renderEntries() {
@@ -291,18 +443,17 @@ function renderInsights() {
   const { inc, exp } = totals(list);
   const kids = [];
 
-  const [y, mo] = S.month.split("-").map(Number);
-  const daysInMonth = new Date(y, mo, 0).getDate();
-  const days = S.month === today().slice(0, 7) ? new Date().getDate() : daysInMonth;
+  const days = daysElapsed(S.month) || daysIn(S.month);
   const biggest = list.filter((t) => t.type === "expense").sort((a, b) => b.p - a.p)[0];
   const all = totals(S.txs);
   kids.push(h("section", { class: "card" },
     h("div", { class: "card-head" }, h("h2", null, monthName(S.month) + " in numbers")),
     h("div", { class: "stats" },
-      h("div", { class: "stat" }, h("span", { class: "k" }, "Saved"), h("span", { class: "v" }, inc > 0 ? Math.round(((inc - exp) / inc) * 100) + "% of income" : "No income yet")),
-      h("div", { class: "stat" }, h("span", { class: "k" }, "Spent per day"), h("span", { class: "v" }, money(Math.round(exp / days / 100) * 100))),
-      h("div", { class: "stat" }, h("span", { class: "k" }, "Biggest expense"), h("span", { class: "v" }, biggest ? money(biggest.p) + " " + biggest.category : "None")),
-      h("div", { class: "stat" }, h("span", { class: "k" }, "Balance, all time"), h("span", { class: "v" }, money(all.inc - all.exp))))));
+      stat("Saved", inc > 0 ? Math.round(((inc - exp) / inc) * 100) + "% of income" : "No income yet"),
+      stat("Earned per day", money(wholeUnits(inc / days))),
+      stat("Spent per day", money(wholeUnits(exp / days))),
+      stat("Biggest expense", biggest ? money(biggest.p) + " " + biggest.category : "None"),
+      stat("Balance, all time", money(all.inc - all.exp)))));
 
   const months = [];
   for (let i = 5; i >= 0; i--) months.push(shiftMonth(S.month, -i));
@@ -334,23 +485,52 @@ function render() {
   $("month-label").textContent = monthName(S.month);
   $("problem").hidden = !S.problem;
   $("problem").textContent = S.problem;
-  $("add").disabled = !S.canSave;
+  $("add-income").disabled = !S.canSave;
+  $("add-expense").disabled = !S.canSave;
   $("hero").hidden = S.view !== "home";
   for (const v of VIEWS) $("view-" + v).hidden = v !== S.view;
   document.querySelectorAll(".bottom nav button").forEach((b) => {
     if (b.dataset.view === S.view) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
   if (S.view === "home") renderHome();
+  else if (S.view === "days") renderDays();
   else if (S.view === "entries") renderEntries();
   else renderInsights();
+  drawDay();
 }
 
+/* ---------- moving around ----------
+   The phone's Back button (and the back swipe) closes an open sheet first, then returns to
+   Home, then leaves the app, the way an installed app behaves. */
+function hashView() { const v = location.hash.slice(1); return VIEWS.includes(v) ? v : "home"; }
+
 function go(view) {
-  S.view = VIEWS.includes(view) ? view : "home";
-  try { history.replaceState(null, "", "#" + S.view); } catch (e) {}
+  view = VIEWS.includes(view) ? view : "home";
+  const prev = S.view;
+  if (view !== prev) {
+    S.view = view;
+    const cur = history.state || {};
+    try {
+      if (view === "home" && cur.deep) history.back();                      // Home is the page underneath
+      else if (prev === "home") history.pushState({ v: view, deep: true }, "", "#" + view);
+      else history.replaceState({ v: view, deep: !!cur.deep }, "", "#" + view);
+    } catch (e) {}
+  }
   render();
   window.scrollTo(0, 0);
+  if (view === "days") showToday();
 }
+function showToday() {
+  const row = document.querySelector(".dayrow.today");
+  if (row) row.scrollIntoView({ block: "center" });
+}
+
+addEventListener("popstate", (e) => {
+  const st = e.state || {};
+  if (openSheetId && st.sheet !== openSheetId) hideSheet(true);
+  const v = VIEWS.includes(st.v) ? st.v : hashView();
+  if (v !== S.view) { S.view = v; render(); window.scrollTo(0, 0); }
+});
 
 let toastTimer = 0;
 function toast(msg) {
@@ -359,13 +539,27 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
 }
+function buzz() { try { if (navigator.vibrate) navigator.vibrate(12); } catch (e) {} }
 
 /* ---------- sheets ---------- */
+// Going from one sheet straight to another reuses the same Back step.
 function showSheet(id) {
   clearTimeout(toastTimer); $("toast").hidden = true;
-  $(id).hidden = false; document.documentElement.classList.add("locked");
+  const had = openSheetId;
+  if (had && had !== id) $(had).hidden = true;
+  $(id).hidden = false;
+  openSheetId = id;
+  document.documentElement.classList.add("locked");
+  const st = { v: S.view, sheet: id };
+  try { if (had) history.replaceState(st, ""); else history.pushState(st, ""); } catch (e) {}
 }
-function hideSheet(id) { $(id).hidden = true; document.documentElement.classList.remove("locked"); }
+function hideSheet(fromBack) {
+  if (!openSheetId) return;
+  $(openSheetId).hidden = true;
+  openSheetId = null; D = null; dayOpen = null;
+  document.documentElement.classList.remove("locked");
+  if (!fromBack) { try { if (history.state && history.state.sheet) history.back(); } catch (e) {} }
+}
 
 // Keep the sheet inside the visible area when the on-screen keyboard opens.
 if (window.visualViewport) {
@@ -390,34 +584,54 @@ function drawType() {
   $("type-expense").setAttribute("aria-pressed", String(D.type === "expense"));
   $("type-income").setAttribute("aria-pressed", String(D.type === "income"));
 }
+function drawDateChips() {
+  const v = $("f-date").value;
+  const chip = (label, date) => h("button", {
+    type: "button", class: "chip", "aria-pressed": String(v === date),
+    onclick: () => { $("f-date").value = date; drawDateChips(); },
+  }, label);
+  $("date-chips").replaceChildren(chip("Today", today()), chip("Yesterday", yesterday()));
+}
 function setType(type) {
   if (D.type === type) return;
   D.type = type;
-  D.category = type === "income" ? INCOME_CATS[0] : EXPENSE_CATS[0];
+  D.category = lastCat(type);
   drawType(); drawCats();
 }
-function openEntry(t) {
+// o.tx: edit this entry. Otherwise a new entry of o.type on o.date.
+// o.fromDay: the day sheet to return to afterwards.
+function openEntry(o) {
+  o = o || {};
   if (!S.canSave) return;
-  if (t) D = { id: t.id, type: t.type, category: t.category, createdAt: t.createdAt };
-  else D = { id: null, type: "expense", category: EXPENSE_CATS[0], createdAt: 0 };
+  const t = o.tx || null;
+  const type = t ? t.type : (o.type === "income" ? "income" : "expense");
+  D = { id: t ? t.id : null, type, category: t ? t.category : lastCat(type), createdAt: t ? t.createdAt : 0, fromDay: o.fromDay || null };
   $("entry-title").textContent = t ? "Edit entry" : "New entry";
   $("cur-symbol").textContent = currencySymbol();
   $("f-amount").value = t ? String(t.p / 100) : "";
   $("f-note").value = t ? t.note : "";
-  $("f-date").value = t ? t.date : (S.month === today().slice(0, 7) ? today() : S.month + "-01");
+  $("f-date").value = t ? t.date : (o.date || (S.month === today().slice(0, 7) ? today() : S.month + "-01"));
   $("entry-err").textContent = "";
   const del = $("entry-delete");
   del.hidden = !t; del.textContent = "Delete"; del.dataset.armed = "";
-  drawType(); drawCats();
+  drawType(); drawCats(); drawDateChips();
   showSheet("entry-scrim");
-  // Focus in the same tap, or the iPhone keyboard won't open.
+  // Focus in the same tap, or the phone's keyboard won't open.
   if (!t) $("f-amount").focus();
 }
-function closeEntry() { hideSheet("entry-scrim"); D = null; }
+// Closes the entry sheet. If it was opened from a day, go back to that day.
+function closeEntry(date) {
+  const back = D && D.fromDay;
+  if (back) openDay(date || back);
+  else hideSheet();
+  D = null;
+}
 
 $("type-expense").addEventListener("click", () => setType("expense"));
 $("type-income").addEventListener("click", () => setType("income"));
-$("entry-close").addEventListener("click", closeEntry);
+$("f-date").addEventListener("input", drawDateChips);
+$("f-date").addEventListener("change", drawDateChips);
+$("entry-close").addEventListener("click", () => closeEntry());
 $("entry-scrim").addEventListener("click", (e) => { if (e.target === $("entry-scrim")) closeEntry(); });
 
 $("entry-form").addEventListener("submit", (e) => {
@@ -427,7 +641,7 @@ $("entry-form").addEventListener("submit", (e) => {
   const p = parseAmount($("f-amount").value);
   if (!p) { err.textContent = "Enter an amount greater than 0."; $("f-amount").focus(); return; }
   const date = $("f-date").value;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { err.textContent = "Pick a date."; return; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { err.textContent = "Pick a day."; return; }
   const editing = !!D.id;
   const tx = {
     id: D.id || newId(), type: D.type, p, date, category: D.category,
@@ -435,11 +649,15 @@ $("entry-form").addEventListener("submit", (e) => {
     createdAt: D.createdAt || Date.now(),
   };
   const next = editing ? S.txs.map((t) => (t.id === tx.id ? tx : t)) : [...S.txs, tx];
-  if (!commit(next)) { err.textContent = SAVE_FAILED; return; }
-  closeEntry();
+  // Remember the category, so tomorrow's entry is amount, then Save.
+  const settings = { ...S.settings, last: { ...S.settings.last, [tx.type]: tx.category } };
+  if (!commit(next, settings)) { err.textContent = SAVE_FAILED; return; }
   S.month = date.slice(0, 7);
+  closeEntry(date);
   render();
-  toast(editing ? "Entry updated" : (tx.type === "income" ? "Income saved" : "Expense saved"));
+  buzz();
+  if (editing) toast("Entry updated");
+  else toast((tx.type === "income" ? "Saved: earned " : "Saved: spent ") + money(p));
 });
 
 $("entry-delete").addEventListener("click", () => {
@@ -452,10 +670,35 @@ $("entry-delete").addEventListener("click", () => {
   toast("Entry deleted");
 });
 
+$("add-income").addEventListener("click", () => openEntry({ type: "income" }));
+$("add-expense").addEventListener("click", () => openEntry({ type: "expense" }));
+
+/* ---------- day sheet ---------- */
+function drawDay() {
+  if (!dayOpen) return;
+  const list = onDay(dayOpen);
+  const { inc, exp } = totals(list);
+  $("day-title").textContent = dayOpen === today() ? "Today, " + shortDate(dayOpen) : longDate(dayOpen);
+  $("day-totals").replaceChildren(stat("Earned", money(inc), "in"), stat("Spent", money(exp), "out"));
+  $("day-list").replaceChildren(...(list.length ? list.map(txRow) : [h("p", { class: "empty" }, "Nothing recorded for this day.")]));
+}
+function openDay(date) {
+  dayOpen = date;
+  if (date.slice(0, 7) !== S.month) { S.month = date.slice(0, 7); render(); }
+  drawDay();
+  showSheet("day-scrim");
+}
+$("day-close").addEventListener("click", () => hideSheet());
+$("day-scrim").addEventListener("click", (e) => { if (e.target === $("day-scrim")) hideSheet(); });
+$("day-prev").addEventListener("click", () => openDay(shiftDay(dayOpen, -1)));
+$("day-next").addEventListener("click", () => openDay(shiftDay(dayOpen, 1)));
+$("day-add-income").addEventListener("click", () => openEntry({ type: "income", date: dayOpen, fromDay: dayOpen }));
+$("day-add-expense").addEventListener("click", () => openEntry({ type: "expense", date: dayOpen, fromDay: dayOpen }));
+
 /* ---------- settings sheet ---------- */
 function drawBackupCount() {
   const n = S.txs.length;
-  $("backup-count").textContent = n === 1 ? "1 entry on this device." : n + " entries on this device.";
+  $("backup-count").textContent = n === 1 ? "1 entry on this phone." : n + " entries on this phone.";
 }
 function openSettings() {
   const sel = $("s-currency");
@@ -467,10 +710,9 @@ function openSettings() {
   drawBackupCount();
   showSheet("settings-scrim");
 }
-function closeSettings() { hideSheet("settings-scrim"); }
 $("open-settings").addEventListener("click", openSettings);
-$("settings-close").addEventListener("click", closeSettings);
-$("settings-scrim").addEventListener("click", (e) => { if (e.target === $("settings-scrim")) closeSettings(); });
+$("settings-close").addEventListener("click", () => hideSheet());
+$("settings-scrim").addEventListener("click", (e) => { if (e.target === $("settings-scrim")) hideSheet(); });
 
 $("settings-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -479,8 +721,8 @@ $("settings-form").addEventListener("submit", (e) => {
   const budget = raw ? parseAmount(raw) : 0;
   if (raw && !budget) { err.textContent = "Enter the limit as a number, or leave it empty."; return; }
   const currency = CURRENCIES.includes($("s-currency").value) ? $("s-currency").value : "INR";
-  if (!S.canSave || !commit(null, { currency, budget })) { err.textContent = SAVE_FAILED; return; }
-  closeSettings(); render(); toast("Settings saved");
+  if (!S.canSave || !commit(null, { ...S.settings, currency, budget })) { err.textContent = SAVE_FAILED; return; }
+  hideSheet(); render(); toast("Settings saved");
 });
 
 /* ---------- backup and restore (CSV) ---------- */
@@ -565,7 +807,7 @@ $("backup-save").addEventListener("click", async () => {
   if (!S.txs.length) { out.textContent = "There are no entries to back up yet."; return; }
   const name = "finance-tracker-backup-" + today() + ".csv";
   const file = new File([toCsv()], name, { type: "text/csv" });
-  // On a phone this opens the share sheet, where “Save to Files” keeps the backup.
+  // On a phone this opens the share sheet, where "Save to Files" keeps the backup.
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file] }); out.textContent = "Backup of " + S.txs.length + " entries handed over."; return; }
     catch (e) { if (e && e.name === "AbortError") { out.textContent = "Backup cancelled."; return; } }
@@ -599,7 +841,6 @@ $("backup-file").addEventListener("change", async (e) => {
 /* ---------- controls ---------- */
 $("prev-month").addEventListener("click", () => { S.month = shiftMonth(S.month, -1); render(); });
 $("next-month").addEventListener("click", () => { S.month = shiftMonth(S.month, 1); render(); });
-$("add").addEventListener("click", () => openEntry(null));
 document.querySelectorAll(".bottom nav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view)));
 $("filters").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-f]");
@@ -609,23 +850,44 @@ $("filters").addEventListener("click", (e) => {
   renderEntries();
 });
 $("search").addEventListener("input", (e) => { S.q = e.target.value; renderEntries(); });
-addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
-  if (!$("entry-scrim").hidden) closeEntry(); else if (!$("settings-scrim").hidden) closeSettings();
-});
+addEventListener("keydown", (e) => { if (e.key === "Escape" && openSheetId) { if (openSheetId === "entry-scrim") closeEntry(); else hideSheet(); } });
 // Another tab or window of the app changed the data.
 addEventListener("storage", (e) => { if (e.key === STORE_KEY) { load(); render(); } });
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvent = e; if (S.view === "home") render(); });
+// The app was left open overnight: "today" has moved on.
+let shownDay = today();
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || shownDay === today()) return;
+  const wasCurrent = S.month === shownDay.slice(0, 7);
+  shownDay = today();
+  if (wasCurrent && !openSheetId) S.month = shownDay.slice(0, 7);
+  render();
+});
 
 /* ---------- start ---------- */
 load();
-S.view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "home";
+S.view = hashView();
+// A long press on the app icon (Android) offers "Add money earned" and "Add money spent".
+const startAdd = new URLSearchParams(location.search).get("add");
+try {
+  history.replaceState({ v: S.view, deep: !!(history.state && history.state.deep) }, "",
+    location.pathname + (S.view === "home" ? "" : "#" + S.view));
+} catch (e) {}
 render();
+if (S.view === "days") showToday();
+if (startAdd === "income" || startAdd === "expense") openEntry({ type: startAdd });
 
 // Ask the browser not to clear this app's data when the device runs low on space.
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
 
-// Offline support.
+// Offline support. When a new version has been downloaded, switch to it if nothing is in progress.
 if ("serviceWorker" in navigator) {
+  const hadWorker = !!navigator.serviceWorker.controller;
+  let switched = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadWorker || switched) return;
+    switched = true;
+    if (!openSheetId && !S.q) location.reload();
+  });
   addEventListener("load", () => { navigator.serviceWorker.register("sw.js").catch(() => {}); });
 }
