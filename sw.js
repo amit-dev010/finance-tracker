@@ -6,7 +6,7 @@
    IMPORTANT: change VERSION whenever any file of the app changes. That is what makes phones
    download the new files; they switch to them as one set, never a mix of old and new. */
 
-const VERSION = "4";
+const VERSION = "5";
 const CACHE = "finance-tracker-v" + VERSION;
 const SHELL = [
   "./",

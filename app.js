@@ -124,6 +124,8 @@ function cleanAuto(a) {
     acct: String(a.acct || "").slice(0, 6),
     at: Number(a.at) || 0,
     srcs: (Array.isArray(a.srcs) ? a.srcs : []).filter((x) => x === "sms" || x === "email"),
+    pv: Math.max(0, Math.floor(Number(a.pv)) || 0),   // which version of the reader filled the entry in
+    edited: a.edited === true,                        // changed by hand since: never overwrite it
   };
 }
 function cleanTx(d) {
@@ -233,7 +235,7 @@ const AUTO_HINT_KEY = "finance-tracker.auto-hint";
 const HUB_LINK = /^https:\/\/script\.google\.com\/(?:a\/macros\/[a-z0-9.-]+|macros)\/s\/[A-Za-z0-9_-]{20,}\/exec\?key=[A-Za-z0-9_-]{20,}$/i;
 const HUB_LOCAL = /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/[^\s?#]*\?key=[A-Za-z0-9_-]{20,}$/; // for testing on this computer
 const IS_LOCAL = location.hostname === "127.0.0.1" || location.hostname === "localhost";
-const H = { url: "", tag: "", cursor: 0, okAt: 0, mailAt: "", err: "", gone: [] };
+const H = { url: "", tag: "", cursor: 0, okAt: 0, mailAt: "", err: "", pv: 0, gone: [] };
 let hubBusy = false;
 let hubTriedAt = 0;
 
@@ -254,6 +256,7 @@ function hubLoad() {
   H.okAt = ok ? Number(d.okAt) || 0 : 0;
   H.mailAt = ok && typeof d.mailAt === "string" ? d.mailAt.slice(0, 40) : "";
   H.err = ok && typeof d.err === "string" ? d.err.slice(0, 20) : "";
+  H.pv = ok ? Math.max(0, Math.floor(Number(d.pv)) || 0) : 0;
   // Automatic entries the owner deleted, so they are not added again.
   H.gone = (d && Array.isArray(d.gone) ? d.gone : [])
     .filter((g) => g && typeof g.id === "string")
@@ -262,7 +265,7 @@ function hubLoad() {
 }
 function hubSave() {
   try {
-    localStorage.setItem(HUB_STORE, JSON.stringify({ url: H.url, cursor: H.cursor, okAt: H.okAt, mailAt: H.mailAt, err: H.err, gone: H.gone }));
+    localStorage.setItem(HUB_STORE, JSON.stringify({ url: H.url, cursor: H.cursor, okAt: H.okAt, mailAt: H.mailAt, err: H.err, pv: H.pv, gone: H.gone }));
     return true;
   } catch (e) { return false; }
 }
@@ -298,8 +301,13 @@ function sameAlert(a, r, src, at) {
   return Math.abs(at - a.at) <= 20 * 60000;                             // an SMS and an email minutes apart
 }
 
-// Turns a batch of collected alerts into new entries. Saves nothing.
-function hubRead(items, tag, txs, gone) {
+// An automatic entry filled in by an older version of the reader and never changed by hand.
+function hubStale(t) { return !!t.auto && !t.auto.edited && t.auto.pv < BANK_PARSER_VERSION; }
+
+// Turns a batch of collected alerts into new entries, and brings entries that an older
+// reader filled in up to date. Alerts numbered up to `oldUpTo` are from before this phone
+// was connected: they only refresh entries, they never add one. Saves nothing.
+function hubRead(items, tag, txs, gone, oldUpTo) {
   const byId = new Map(txs.map((t) => [t.id, t]));
   const have = new Set(byId.keys());
   for (const g of gone) have.add(g.id);
@@ -313,18 +321,28 @@ function hubRead(items, tag, txs, gone) {
     if (!(n > 0) || typeof it.text !== "string") continue;
     const id = "hub-" + tag + "-" + n;
     const mine = byId.get(id);
-    if (have.has(id) && !(mine && !mine.auto)) continue;
+    if (have.has(id) && !(mine && (!mine.auto || hubStale(mine)))) continue;
     const src = it.src === "email" ? "email" : "sms";
     const at = Date.parse(it.at) || Date.now();
     const r = parseBankMessage(it.text, { now: new Date(at) });
     if (!bankTrust(r, src)) continue;
-    if (mine) {
+    if (mine && !mine.auto) {
       // An entry restored from a backup file: it has lost what its alert said. Put that back,
       // so the second alert for the same payment is still recognised.
-      mine.auto = cleanAuto({ type: r.type, p: r.p, ref: r.ref, acct: r.account, at, srcs: [src] });
+      mine.auto = cleanAuto({ type: r.type, p: r.p, ref: r.ref, acct: r.account, at, srcs: [src], pv: BANK_PARSER_VERSION });
       if (mine.auto) { known.push(mine.auto); touched = true; }
       continue;
     }
+    if (mine) {
+      // The reader has improved since this entry was added: fill it in again.
+      mine.type = r.type; mine.p = r.p; mine.date = r.date;
+      mine.category = guessBankCategory(r.type, r.area, r.party);
+      mine.note = bankNote(r);
+      Object.assign(mine.auto, { type: r.type, p: r.p, ref: r.ref, acct: r.account, pv: BANK_PARSER_VERSION });
+      touched = true;
+      continue;
+    }
+    if (n <= oldUpTo) continue;
     const twin = known.find((a) => sameAlert(a, r, src, at));
     if (twin) {
       if (!twin.srcs.includes(src)) { twin.srcs.push(src); touched = true; }
@@ -333,7 +351,7 @@ function hubRead(items, tag, txs, gone) {
     const tx = cleanTx({
       id, type: r.type, p: r.p, date: r.date,
       category: guessBankCategory(r.type, r.area, r.party), note: bankNote(r), createdAt: at,
-      auto: { type: r.type, p: r.p, ref: r.ref, acct: r.account, at, srcs: [src] },
+      auto: { type: r.type, p: r.p, ref: r.ref, acct: r.account, at, srcs: [src], pv: BANK_PARSER_VERSION },
     });
     if (!tx) continue;
     have.add(id); known.push(tx.auto); add.push(tx);
@@ -348,28 +366,39 @@ async function hubSync() {
   hubTriedAt = Date.now();
   const url = H.url;
   let fail = "";
+  let finished = false;
+  let changed = false;
   const added = [];
+  // After an update that reads alerts better, go through the alerts behind the existing
+  // entries once more. Alerts from before this phone was connected still add nothing.
+  const again = H.pv !== BANK_PARSER_VERSION && S.txs.some(hubStale);
+  const oldUpTo = again ? H.cursor : 0;
+  let pos = again ? 0 : H.cursor;
   drawHub();
   try {
-    for (let page = 0; page < 25; page++) {
-      const d = await hubGet(url, H.cursor);
+    for (let page = 0; page < 40; page++) {
+      const d = await hubGet(url, pos);
       if (H.url !== url) { fail = "off"; break; }                       // turned off while waiting
       if (d.fail) { fail = d.fail; break; }
       const items = Array.isArray(d.items) ? d.items : [];
-      const got = hubRead(items, H.tag, S.txs, H.gone);
+      const got = hubRead(items, H.tag, S.txs, H.gone, oldUpTo);
       if ((got.add.length || got.touched) && !commit([...S.txs, ...got.add])) { fail = "save"; break; }
       added.push(...got.add);
+      if (got.touched) changed = true;
       const last = Math.floor(Number(d.last));
-      if (last >= 0) H.cursor = last;
+      if (last >= 0) pos = last;
+      finished = !d.more || !items.length;
+      if (finished || pos >= oldUpTo) H.cursor = pos;
       H.mailAt = typeof d.checkedAt === "string" ? d.checkedAt.slice(0, 40) : "";
       H.okAt = Date.now();
       hubSave();
-      if (!d.more || !items.length) break;
+      if (finished) break;
     }
   } finally {
     hubBusy = false;
   }
   if (fail === "off") return null;
+  if (finished && !fail) H.pv = BANK_PARSER_VERSION;
   H.err = fail;
   hubSave();
   if (added.length) {
@@ -380,7 +409,8 @@ async function hubSync() {
         ? "Added by itself: " + (t.type === "income" ? "received " : "spent ") + money(t.p)
         : "Added " + added.length + " entries from your bank alerts");
     }
-  } else if (S.view === "home") renderHome(); // a warning card may have appeared or gone
+  } else if (changed) render();                 // entries were filled in again
+  else if (S.view === "home") renderHome();     // a warning card may have appeared or gone
   drawHub();
   return { added: added.length, fail };
 }
@@ -902,7 +932,12 @@ $("entry-form").addEventListener("submit", (e) => {
     note: $("f-note").value.trim().slice(0, 120),
     createdAt: D.createdAt || Date.now(),
   };
-  if (D.auto) tx.auto = D.auto;
+  if (D.auto) {
+    // Once an automatic entry has been changed by hand, the app never fills it in again.
+    const was = S.txs.find((t) => t.id === tx.id);
+    const same = was && was.type === tx.type && was.p === tx.p && was.date === tx.date && was.category === tx.category && was.note === tx.note;
+    tx.auto = same ? D.auto : { ...D.auto, edited: true };
+  }
   const next = editing ? S.txs.map((t) => (t.id === tx.id ? tx : t)) : [...S.txs, tx];
   // Remember the category, so tomorrow's entry is amount, then Save.
   const settings = { ...S.settings, last: { ...S.settings.last, [tx.type]: tx.category } };
@@ -1014,12 +1049,13 @@ async function hubConnect() {
   const d = await hubGet(url, 999999999);
   btn.disabled = false; btn.textContent = "Connect";
   if (d.fail) { err.textContent = HUB_CONNECT_FAIL[d.fail] || HUB_CONNECT_FAIL.link; return; }
-  const before = { url: H.url, tag: H.tag, cursor: H.cursor, okAt: H.okAt, mailAt: H.mailAt, err: H.err };
+  const before = { url: H.url, tag: H.tag, cursor: H.cursor, okAt: H.okAt, mailAt: H.mailAt, err: H.err, pv: H.pv };
   H.url = url; H.tag = hubTag(url);
   H.cursor = Math.max(0, Math.floor(Number(d.seq)) || 0);              // start with what arrives from now on
   H.okAt = Date.now();
   H.mailAt = typeof d.checkedAt === "string" ? d.checkedAt.slice(0, 40) : "";
   H.err = "";
+  H.pv = BANK_PARSER_VERSION;
   if (!hubSave()) { Object.assign(H, before); err.textContent = SAVE_FAILED; return; }
   $("hub-link").value = "";
   $("hub-result").textContent = "Connected. From now on your bank's emails are added by themselves.";
@@ -1068,7 +1104,7 @@ $("hub-disconnect").addEventListener("click", () => {
   const off = $("hub-disconnect");
   if (!off.dataset.armed) { off.dataset.armed = "1"; off.textContent = "Tap again to turn off"; return; }
   off.dataset.armed = ""; off.textContent = "Turn off automatic tracking";
-  H.url = ""; H.tag = ""; H.cursor = 0; H.okAt = 0; H.mailAt = ""; H.err = "";
+  H.url = ""; H.tag = ""; H.cursor = 0; H.okAt = 0; H.mailAt = ""; H.err = ""; H.pv = 0;
   hubSave();
   drawHub();
   $("hub-err").textContent = "";
